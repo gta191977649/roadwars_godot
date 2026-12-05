@@ -7,7 +7,8 @@ namespace roadwars {
 class RaceStart {
   public:
     Result load(ResourceStore&, const MeshObject&, std::string_view car,
-                std::span<const TrackSpawn>, const TrackCollision&, std::string& error);
+                std::span<const TrackSpawn>, const TrackCollision&, std::string& error,
+                bool reverse = false);
     void reset();
     Result update(float remaining, float dt, const VehicleDynamics&, const TrackCollision&,
                   bool finished = false);

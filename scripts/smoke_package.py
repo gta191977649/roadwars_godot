@@ -12,7 +12,8 @@ from local_config import ROOT, game_directory
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--package', type=Path, default=ROOT / 'build/bin/windows')
+    parser.add_argument('--package', type=Path, default=ROOT / 'bin/Release')
+    parser.add_argument('--render', action='store_true', help='Also exercise both GPU backends and the embedded backend probe')
     args = parser.parse_args()
     package = args.package.resolve()
     if sorted(p.name for p in package.iterdir()) != ['RoadWars-RE.exe', 'roadwars_godot.dll']:
@@ -28,9 +29,12 @@ def main():
         return destination
     shutil.copytree(game_directory(), assets, copy_function=copy_asset, dirs_exist_ok=True,
                     ignore=shutil.ignore_patterns('*.exe', '*.dll', 'config.local.json'))
-    def run(name, binary, cwd, arguments, expected=None):
+    def run(name, binary, cwd, arguments, expected=None, engine_args=None, headless=True):
         log = base / (name + '.log')
-        command = [str(binary), '--headless', '--quit-after', '12', '--log-file', str(log)] + arguments
+        command = [str(binary), '--quit-after', '12' if headless else '60', '--log-file', str(log)]
+        if headless:
+            command.append('--headless')
+        command += (engine_args or []) + arguments
         result = subprocess.run(command, cwd=cwd, capture_output=True, timeout=60)
         output = log.read_text(encoding='utf-8', errors='replace') if log.exists() else ''
         if expected is None:
@@ -57,6 +61,25 @@ def main():
     run('separated-debug', isolated / 'RoadWars-RE.exe', base, ['--', '--debug'], assets)
     run('isolated-explicit', isolated / 'RoadWars-RE.exe', base, ['--', '--game-dir=' + str(assets)], assets)
     run('isolated-race', isolated / 'RoadWars-RE.exe', base, ['--', '--game-dir=' + str(assets), '--race', '--race-ai=1', '--race-track=Dark Forest', '--race-vehicle=Animal'], assets)
+    if args.render:
+        binary = assets / 'RoadWars-RE.exe'
+        for driver, method in [('vulkan', 'forward_plus'), ('opengl3', 'gl_compatibility')]:
+            backend = ['--rendering-driver', driver, '--rendering-method', method]
+            run(driver + '-frontend', binary, base, [], assets, backend, False)
+            run(driver + '-race', binary, base,
+                ['--', '--race', '--race-ai=1', '--race-track=Dark Forest', '--race-vehicle=Animal'],
+                assets, backend, False)
+            probe = base / (driver + '-probe.txt')
+            log = base / (driver + '-probe.log')
+            result = subprocess.run([str(binary), '--log-file', str(log), '--quit-after', '120',
+                *backend, '--position', '-10000,-10000', '--resolution', '64x64',
+                '--script', 'res://graphics_backend_probe.gd', '--', '--graphics-probe-output=' + str(probe)],
+                cwd=base, capture_output=True, timeout=60)
+            output = log.read_text(encoding='utf-8', errors='replace') if log.exists() else ''
+            if (result.returncode or 'ERROR:' in output or not probe.is_file() or
+                    probe.read_text().strip() != driver):
+                raise ValueError(driver + ': embedded exported backend probe failed: ' + output)
+            print('PASS ' + driver + '-embedded-probe', flush=True)
     print('ROADWARS_PACKAGE_SMOKE_OK')
     return 0
 

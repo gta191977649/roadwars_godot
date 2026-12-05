@@ -127,6 +127,87 @@ int main(int argc, char** argv) {
     assert(ai.update(route, progress, vehicle, parameters, {}, 2, 1, false, 1.0f / 60, error) ==
            Result::ok);
     assert(ai.state().front); // Round-robin refresh preserves unsampled state.
+    // 0041e3a6 excludes a physically nearby car on another route section or overpass.
+    VehicleParameters sensing_parameters = parameters;
+    sensing_parameters.length = 4;
+    sensing_parameters.height = 1;
+    auto nearby = obstacle;
+    nearby.route_node = 1;
+    nearby.length = 6;
+    nearby.height = 2;
+    assert(race_ai_obstacle_near(vehicle, sensing_parameters, 1, nearby, 20));
+    nearby.route_node = 7;
+    assert(!race_ai_obstacle_near(vehicle, sensing_parameters, 1, nearby, 20));
+    nearby.route_node = 19;
+    assert(race_ai_obstacle_near(vehicle, sensing_parameters, 1, nearby, 20));
+    nearby.route_node = 1;
+    nearby.position.y = 1.25f;
+    assert(!race_ai_obstacle_near(vehicle, sensing_parameters, 1, nearby, 20));
+    nearby.position.y = -1.25f;
+    assert(race_ai_obstacle_near(vehicle, sensing_parameters, 1, nearby, 20));
+    nearby.position = {0, 0, 28};
+    assert(!race_ai_obstacle_near(vehicle, sensing_parameters, 1, nearby, 20));
+    nearby.position = obstacle.position;
+    nearby.position.y = 10;
+    RaceAi bridge_ai;
+    assert(bridge_ai.update(route, progress, vehicle, sensing_parameters, std::span(&nearby, 1),
+                            2, 1, true, 1.f / 60, error) == Result::ok);
+    assert(!bridge_ai.state().front && bridge_ai.state().behavior == 1);
+    // The native front target is cached, while its current velocity is read every callback.
+    RaceAi following;
+    auto slow_vehicle = vehicle;
+    slow_vehicle.cached_speed = 6;
+    slow_vehicle.velocity = {0, 0, 6};
+    auto front = obstacle;
+    front.velocity = {};
+    assert(following.update(route, progress, slow_vehicle, parameters, std::span(&front, 1),
+                             2, 1, true, 1.f / 60, error) == Result::ok);
+    assert(following.state().front && following.output().engine_throttle == 0 &&
+           following.output().brake_amount == 0); // Moderate obstruction coasts.
+    front.velocity = {0, 0, 40};
+    assert(following.update(route, progress, slow_vehicle, parameters, std::span(&front, 1),
+                             2, 1, false, 1.f / 60, error) == Result::ok);
+    assert(following.state().front && following.state().front_speed == 40 &&
+           following.output().engine_throttle == 1); // No sector rescan needed.
+    // 004188fe projects the wreck relative to route samples using the evader's lane.
+    assert(race_ai_destroyed_bias({0, 0, 0}, {0, 0, 10}, {0, 200, 2}) == -3);
+    assert(race_ai_destroyed_bias({0, 0, 0}, {0, 0, 10}, {0, -200, -2}) == 3);
+    assert(race_ai_destroyed_bias({0, 0, 0}, {0, 0, 10}, {1, 0, 2}) == 0);
+    auto wreck = obstacle;
+    wreck.internal_hp = 0;
+    wreck.route_node = 1;
+    wreck.next_route_node = 2;
+    RaceAi wreck_ai;
+    assert(wreck_ai.update(route, progress, vehicle, parameters, std::span(&wreck, 1),
+                            2, 1, true, .1f, error) == Result::ok);
+    assert(wreck_ai.state().destroyed_bias == -3);
+    // No dead-car visit leaves4acc intact, including an entire refreshed empty scan.
+    assert(wreck_ai.update(route, progress, vehicle, parameters, {}, 2, 1, true, .1f, error) ==
+           Result::ok);
+    assert(wreck_ai.state().destroyed_bias == -3);
+    // 0041906a switches2->4 units/s for bias, but clamps to the unbiased desired lane.
+    RaceAi lane_ai;
+    auto side = obstacle;
+    side.position = {-2, 0, 15};
+    side.footprint = {{{-2.1f, 0, 14.9f}, {-1.9f, 0, 14.9f},
+                       {-1.9f, 0, 15.1f}, {-2.1f, 0, 15.1f}}};
+    assert(lane_ai.update(route, progress, vehicle, parameters, std::span(&side, 1),
+                           2, 1, true, .1f, error) == Result::ok);
+    assert(lane_ai.state().left && lane_ai.state().desired_offset == -3 &&
+           close(lane_ai.state().lateral_offset, -.2f));
+    assert(lane_ai.update(route, progress, vehicle, parameters, std::span(&wreck, 1),
+                           2, 1, true, .1f, error) == Result::ok);
+    assert(lane_ai.state().destroyed_bias == -3 &&
+           close(lane_ai.state().lateral_offset, -.6f));
+    for (int i = 0; i < 8; ++i)
+        assert(lane_ai.update(route, progress, vehicle, parameters, std::span(&wreck, 1),
+                               2, 1, false, .1f, error) == Result::ok);
+    assert(lane_ai.state().desired_offset == -3 && lane_ai.state().lateral_offset == -3);
+    RaceAi dead_ai;
+    assert(dead_ai.update(route, progress, vehicle, parameters, {}, 2, 0, true, .1f, error,
+                          -1, 100) == Result::ok);
+    assert(dead_ai.output().branch == "Disabled" && dead_ai.output().engine_throttle == 0 &&
+           dead_ai.output().brake_amount == 0);
     progress.finished = true;
     assert(ai.update(route, progress, vehicle, parameters, {}, 2, 1, true, 1.0f / 60, error) ==
            Result::ok);

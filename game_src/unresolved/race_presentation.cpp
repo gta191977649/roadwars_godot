@@ -1,4 +1,5 @@
 #include "game_src/unresolved/race_presentation.hpp"
+#include "game_src/core/presentation_metrics.hpp"
 #include "game_src/unresolved/bitmap.hpp"
 #include "game_src/unresolved/chrome_mapping.hpp"
 #include "game_src/unresolved/contact_orientation.hpp"
@@ -36,6 +37,38 @@ MaterialSettings surface_settings(const MeshPart& part, std::uint32_t flags,
         settings.alpha_mode =
             transparency == TextureTransparency::color_key ? AlphaMode::cutout : AlphaMode::opaque;
     return settings;
+}
+// Commit the replacement only after the new geometry is usable.
+Result bind_dynamic_surface(Renderer& renderer, MeshHandle& mesh, InstanceHandle& instance,
+                            MeshHandle next) {
+    if (!next.value)
+        return Result::unavailable;
+    if (next.value == mesh.value)
+        return Result::ok;
+    if (instance.value) {
+        const auto result = renderer.set_instance_mesh(instance, next);
+        if (result == Result::unavailable) {
+            const auto replacement = renderer.create_instance(next);
+            if (!replacement.value) {
+                renderer.destroy_mesh(next);
+                return result;
+            }
+            renderer.destroy_instance(instance);
+            instance = replacement;
+        } else if (result != Result::ok) {
+            renderer.destroy_mesh(next);
+            return result;
+        }
+        renderer.destroy_mesh(mesh);
+    } else {
+        instance = renderer.create_instance(next);
+        if (!instance.value) {
+            renderer.destroy_mesh(next);
+            return Result::unavailable;
+        }
+    }
+    mesh = next;
+    return Result::ok;
 }
 } // namespace
 RacePresentation::~RacePresentation() { stop(); }
@@ -136,6 +169,7 @@ Result RacePresentation::load_vehicle_visual(ResourceStore& resources, std::stri
                                              int paint_job) {
     if (paint_job < 0 || paint_job > 6)
         return Result::invalid_argument;
+    ModelScope car(renderer_, vehicle);
     const auto vehicle_path = "Cars/" + std::string(vehicle) + "/Body";
     std::vector<std::byte> bytes;
     vehicle_mesh_.position = {}; // VehicleState replaces the serialized chassis root pose.
@@ -174,6 +208,7 @@ Result RacePresentation::load_vehicle_visual(ResourceStore& resources, std::stri
         const auto position = add(parent, node.position);
         if (node.name == "Tire1" || node.name == "Tire2" || node.name == "Tire3" ||
             node.name == "Tire4") {
+            ModelScope wheel(renderer_, node.name);
             const auto index = static_cast<std::size_t>(node.name.back() - '1');
             wheel_poses_[index] = original_wheel_transform(index, position, 0, 0, wheel_scale_x_);
             for (std::size_t level = 0; level < tire_meshes.size(); ++level) {
@@ -349,6 +384,8 @@ MaterialHandle RacePresentation::material(ResourceStore& resources, const std::s
         return found->second;
     if (shared_paint != damage_paint_textures_.end()) {
         auto settings = surface_settings(part, flags, shared_paint->second.transparency);
+        settings.texture_name = base + "/" + part.texture;
+        settings.vehicle_paint = true;
         if (chrome)
             settings.chrome_map = chrome_texture_;
         const auto handle = renderer_.create_material(shared_paint->second.handle, settings);
@@ -408,6 +445,8 @@ MaterialHandle RacePresentation::material(ResourceStore& resources, const std::s
         throw std::runtime_error("Texture upload failed: " + key);
     textures_.push_back(texture);
     auto settings = surface_settings(part, flags, transparency);
+    if (!part.texture.empty())
+        settings.texture_name = base + "/" + part.texture;
     if (chrome)
         settings.chrome_map = chrome_texture_;
     const auto handle = renderer_.create_material(texture, settings);
@@ -423,6 +462,7 @@ void RacePresentation::upload(ResourceStore& resources, const MeshObject& object
     // 004d314d returns before submitting children when visibility +0x5c is zero.
     if (!object.visible)
         return;
+    ModelScope model(renderer_, object.name);
     const auto position = add(parent, object.position);
     int world_node = -1;
     if (!vehicle) {
@@ -575,8 +615,8 @@ Result RacePresentation::prepare_combat(ResourceStore& resources, const RaceSess
         prepare(particles.sparks.particles().size(), "Textures/16ParticleFX.bmp", false);
         for (const auto& tire : particles.tires)
             prepare(tire.particles().size(), "Textures/xxParticleFX.bmp", true, true);
-        prepare(particles.damage.particles().size(), "Textures/16ParticleFX.bmp", false);
-        prepare(particles.damage.particles().size(), "Textures/xxParticleFX.bmp", true);
+        prepare(particles.damage.particles().size(), "Textures/16ParticleFX.bmp", false, true);
+        prepare(particles.damage.particles().size(), "Textures/xxParticleFX.bmp", true, true);
     }
     for (const auto& chimney : session.chimneys())
         prepare(chimney.pool.particles().size(), chimney.pool.texture_path(), true, true);
@@ -587,19 +627,23 @@ Result RacePresentation::prepare_combat(ResourceStore& resources, const RaceSess
             prepare(blast.primary_particles().size(), "Textures/16ParticleFX.bmp", false, true);
             prepare(blast.secondary_particles().size(), "Textures/xxParticleFX.bmp", true, true);
         }
-    const auto weapon = [&](std::string_view name, float missile_count) -> Result {
+    const auto weapon = [&](std::string_view name, float missile_count, std::size_t slots) -> Result {
         WeaponImpactPool impact;
         auto result = impact.configure(name, session.special_effects_scalar(), missile_count);
         if (result == Result::ok) {
-            prepare(impact.particles().size(), impact.texture_path(), false);
-            if (impact.requires_secondary_sprite())
-                prepare(1, VulcanImpactSprite{}.texture_path(), false);
+            for (std::size_t i = 0; i < slots; ++i) {
+                prepare(impact.particles().size(), impact.texture_path(), false);
+                if (impact.requires_secondary_sprite())
+                    prepare(1, VulcanImpactSprite{}.texture_path(), false);
+            }
         } else if (result != Result::unavailable)
             return result;
         WeaponTrailPool trail;
         result = trail.configure(name, session.special_effects_scalar());
-        if (result == Result::ok)
-            prepare(trail.particles().size(), trail.texture_path(), trail.uses_tire_atlas());
+        if (result == Result::ok) {
+            for (std::size_t i = 0; i < slots; ++i)
+                prepare(trail.particles().size(), trail.texture_path(), trail.uses_tire_atlas());
+        }
         else if (result != Result::unavailable)
             return result;
         return Result::ok;
@@ -613,7 +657,9 @@ Result RacePresentation::prepare_combat(ResourceStore& resources, const RaceSess
         for (const auto& asset : combat->assets()) {
             if (!asset.descriptor)
                 continue;
-            if (weapon(asset.descriptor->name, missiles ? static_cast<float>(missiles) : 1) !=
+            const auto capacity = combat->projectile_capacity(asset.descriptor->slot);
+            if (weapon(asset.descriptor->name, missiles ? static_cast<float>(missiles) : 1,
+                       std::max<std::size_t>(1, capacity)) !=
                 Result::ok) {
                 error = "Combat particle preparation failed";
                 return Result::unavailable;
@@ -630,8 +676,14 @@ Result RacePresentation::prepare_combat(ResourceStore& resources, const RaceSess
                     return Result::ok;
                 std::size_t id{};
                 const auto result = add_combat_visual(resources, mesh, path, id, error);
-                if (result == Result::ok)
+                if (result == Result::ok) {
                     combat_visual_ids_.emplace(key, id);
+                    if (kind == VehicleCombatVisualKind::muzzle_flash ||
+                        (kind == VehicleCombatVisualKind::mounted && asset.descriptor->name == "Missile Jammer"))
+                        for (const auto part : combat_visuals_[id].instances)
+                            if (renderer_.prewarm_instance_color(instances_[part].handle) != Result::ok)
+                                return Result::unavailable;
+                }
                 return result;
             };
             if (asset.has_weapon_mesh &&
@@ -641,7 +693,6 @@ Result RacePresentation::prepare_combat(ResourceStore& resources, const RaceSess
                 if (visual(VehicleCombatVisualKind::muzzle_flash, m, asset.muzzle_meshes[m],
                            base) != Result::ok)
                     return Result::unavailable;
-            const auto capacity = combat->projectile_capacity(asset.descriptor->slot);
             for (std::size_t m = 0; m < capacity; ++m) {
                 const auto kind = asset.descriptor->slot == WeaponSlot::rear
                                       ? VehicleCombatVisualKind::rear_instance
@@ -667,11 +718,6 @@ Result RacePresentation::prepare_combat(ResourceStore& resources, const RaceSess
                         return Result::unavailable;
         }
     }
-    for (const auto& asset : session.scene_combat().assets())
-        if (weapon(asset.name, 1) != Result::ok) {
-            error = "Scene particle preparation failed";
-            return Result::unavailable;
-        }
     // Scene projectile slots exist before launch, including invisible rockets and
     // muzzle flashes. Prepare their exact submission keys without firing a turret.
     const auto& scene = session.scene_combat();
@@ -679,6 +725,10 @@ Result RacePresentation::prepare_combat(ResourceStore& resources, const RaceSess
         if (visual.asset >= scene.assets().size())
             return Result::invalid_argument;
         const auto& asset = scene.assets()[visual.asset];
+        if (!visual.muzzle_flash && !visual.missile_flare && weapon(asset.name, 1, 1) != Result::ok) {
+            error = "Scene particle preparation failed";
+            return Result::unavailable;
+        }
         const auto* descriptor = find_weapon_descriptor(asset.name);
         if (!descriptor ||
             (visual.muzzle_flash && visual.projectile >= asset.muzzle_meshes.size()))
@@ -698,6 +748,10 @@ Result RacePresentation::prepare_combat(ResourceStore& resources, const RaceSess
         if (result != Result::ok)
             return result;
         combat_visual_ids_.emplace(key, id);
+        if (visual.muzzle_flash)
+            for (const auto part : combat_visuals_[id].instances)
+                if (renderer_.prewarm_instance_color(instances_[part].handle) != Result::ok)
+                    return Result::unavailable;
     }
     return Result::ok;
 }
@@ -710,12 +764,24 @@ Result RacePresentation::update_combat(ResourceStore& resources, const RaceSessi
     const auto submit_states = [&](CombatParticleVisual& visual,
                                    std::span<const ParticleDrawState> states) {
         visual.submitted = true;
-        return renderer_.update_particles(visual.handle, states);
+        if (states.size() != visual.capacity)
+            return Result::invalid_argument;
+        const bool empty = std::none_of(states.begin(), states.end(),
+                                       [](const auto& state) { return state.active; });
+        if (empty && visual.cleared) {
+            count_presentation(PresentationMetric::particle_empty_skips);
+            return Result::ok;
+        }
+        const auto result = renderer_.update_particles(visual.handle, states);
+        if (result == Result::ok)
+            visual.cleared = empty;
+        return result;
     };
     const auto submit_particles = [&](std::array<std::size_t, 5> key,
                                       std::span<const ParticleRenderState> particles,
                                       std::string_view texture, bool alpha_mix, bool lower_atlas,
-                                      std::span<const std::uint32_t> order = {}) {
+                                      std::span<const std::uint32_t> order = {},
+                                      std::span<const std::array<Vec3, 3>> triangles = {}) {
         if (particles.empty())
             return Result::ok;
         auto found = combat_particle_ids_.find(key);
@@ -736,19 +802,39 @@ Result RacePresentation::update_combat(ResourceStore& resources, const RaceSessi
                 combat_particle_ids_.emplace(key, CombatParticleVisual{handle, particles.size()})
                     .first;
         }
-        std::vector<ParticleDrawState> states;
-        const auto append = [&](const ParticleRenderState& particle) {
-            states.push_back({particle.position, particle.size, particle.color_argb,
-                              particle.atlas_frame, particle.active});
+        if (particles.size() != found->second.capacity ||
+            (!triangles.empty() && triangles.size() != particles.size()) ||
+            std::any_of(order.begin(), order.end(),
+                        [&](std::uint32_t index) { return index >= particles.size(); }))
+            return Result::invalid_argument;
+        if (found->second.cleared && std::none_of(particles.begin(), particles.end(),
+                                                 [](const auto& state) { return state.active; })) {
+            found->second.submitted = true;
+            count_presentation(PresentationMetric::particle_empty_skips);
+            return Result::ok;
+        }
+        auto& states = prepare_particle_states();
+        const auto append = [&](std::size_t index) {
+            const auto& particle = particles[index];
+            ParticleDrawState state{particle.position, particle.size, particle.color_argb,
+                                    particle.atlas_frame, particle.active};
+            if (!triangles.empty()) {
+                state.size = 1;
+                state.triangle = triangles[index];
+                state.custom_triangle = true;
+            }
+            states.push_back(state);
         };
-        if (order.empty()) {
-            for (const auto& particle : particles)
-                append(particle);
+        if (!triangles.empty() && triangles.size() != particles.size())
+            return Result::invalid_argument;
+        if (order.empty() && triangles.empty()) {
+            for (std::size_t index = 0; index < particles.size(); ++index)
+                append(index);
         } else {
             for (const auto index : order) {
                 if (index >= particles.size())
                     return Result::invalid_argument;
-                append(particles[index]);
+                append(index);
             }
             states.resize(particles.size());
         }
@@ -757,32 +843,21 @@ Result RacePresentation::update_combat(ResourceStore& resources, const RaceSessi
     for (std::size_t i = 0; i < session.chimneys().size(); ++i) {
         const auto& pool = session.chimneys()[i].pool;
         const std::array<std::size_t, 5> key{9, i, 0, 0, 0};
-        if (submit_particles(key, pool.particles(), pool.texture_path(), true, true) != Result::ok)
-            return Result::unavailable;
-        const auto found = combat_particle_ids_.find(key);
-        if (found == combat_particle_ids_.end())
-            continue;
-        std::vector<ParticleDrawState> states(pool.particles().size());
-        std::size_t draw_index{};
-        for (const auto n : pool.draw_order()) {
-            if (n >= states.size() || n >= pool.triangles().size())
-                return Result::invalid_argument;
-            const auto& particle = pool.particles()[n];
-            auto& state = states[draw_index++];
-            state = {particle.position, 1, particle.color_argb, particle.atlas_frame,
-                     particle.active};
-            state.triangle = pool.triangles()[n];
-            state.custom_triangle = true;
-        }
-        if (submit_states(found->second, states) != Result::ok)
+        if (submit_particles(key, pool.particles(), pool.texture_path(), true, true,
+                             pool.draw_order(), pool.triangles()) != Result::ok)
             return Result::unavailable;
     }
     for (std::size_t i = 0; i < session.impact_pools().size(); ++i) {
         const auto& impact = session.impact_pools()[i];
-        if (submit_particles({4, i, 0, 0, 0}, impact.pool.particles(), impact.pool.texture_path(),
-                             false, false, impact.pool.draw_order()) != Result::ok ||
-            submit_particles({4, i, 1, 0, 0}, {&impact.sprite.particle(), 1},
-                             impact.sprite.texture_path(), false, false) != Result::ok)
+        const std::size_t kind = impact.scene ? 10 : 4;
+        const auto slot = static_cast<std::size_t>(impact.slot);
+        if (submit_particles({kind, impact.owner, slot, impact.projectile, 0},
+                             impact.pool.particles(), impact.pool.texture_path(), false, false,
+                             impact.pool.draw_order()) != Result::ok ||
+            (impact.pool.requires_secondary_sprite() &&
+             submit_particles({kind, impact.owner, slot, impact.projectile, 1},
+                              {&impact.sprite.particle(), 1}, impact.sprite.texture_path(),
+                              false, false) != Result::ok))
             return Result::unavailable;
     }
     for (std::size_t i = 0; i < session.rear_blast_pools().size(); ++i)
@@ -810,7 +885,7 @@ Result RacePresentation::update_combat(ResourceStore& resources, const RaceSessi
         const auto& damage = particles.damage;
         for (std::size_t material_kind = 0; material_kind < 2; ++material_kind) {
             const std::array<std::size_t, 5> key{8, i, material_kind, 0, 0};
-            std::vector<ParticleDrawState> states;
+            auto& states = prepare_particle_states();
             bool visible{};
             for (const auto n : damage.draw_order()) {
                 if (n >= damage.particles().size())
@@ -871,7 +946,7 @@ Result RacePresentation::update_combat(ResourceStore& resources, const RaceSessi
                         .emplace(key, CombatParticleVisual{handle, pool.particles().size()})
                         .first;
         }
-        std::vector<ParticleDrawState> states;
+        auto& states = prepare_particle_states();
         for (const auto i : pool.draw_order()) {
             if (i >= pool.particles().size())
                 return Result::invalid_argument;
@@ -1014,10 +1089,7 @@ Result RacePresentation::update_combat(ResourceStore& resources, const RaceSessi
         const auto triangles = combat->oil_visual_triangles();
         if (oil.triangle_count != triangles.size()) {
             if (oil.instance.value)
-                renderer_.destroy_instance(oil.instance);
-            if (oil.mesh.value)
-                renderer_.destroy_mesh(oil.mesh);
-            oil = {};
+                renderer_.set_instance_visible(oil.instance, !triangles.empty());
             if (!triangles.empty()) {
                 std::vector<Vec3> vertices;
                 std::vector<std::array<float, 2>> coordinates;
@@ -1034,18 +1106,14 @@ Result RacePresentation::update_combat(ResourceStore& resources, const RaceSessi
                 }
                 MeshPart part;
                 part.texture = "xxParticleFX.bmp";
-                oil.mesh = renderer_.upload_surface(vertices, coordinates, indices,
-                                                    material(resources, "Textures", part, 0x125),
-                                                    {}, colors);
-                if (!oil.mesh.value)
-                    return Result::unavailable;
-                oil.instance = renderer_.create_instance(oil.mesh);
-                if (!oil.instance.value)
+                const auto next = renderer_.write_dynamic_surface(oil.mesh, vertices, coordinates,
+                    indices, material(resources, "Textures", part, 0x125), {}, colors);
+                if (bind_dynamic_surface(renderer_, oil.mesh, oil.instance, next) != Result::ok)
                     return Result::unavailable;
                 renderer_.update_instance(oil.instance, {});
                 renderer_.set_instance_static(oil.instance, true);
-                oil.triangle_count = triangles.size();
             }
+            oil.triangle_count = triangles.size();
         }
         if (const auto* flames = combat->flame_particles()) {
             const std::array<std::size_t, 5> key{3, i, 0, 0, 0};
@@ -1059,7 +1127,7 @@ Result RacePresentation::update_combat(ResourceStore& resources, const RaceSessi
                     return Result::unavailable;
                 found = combat_particle_ids_.emplace(key, CombatParticleVisual{handle, 100}).first;
             }
-            std::vector<ParticleDrawState> states(100);
+            auto& states = prepare_particle_states(100);
             if (flames->particles.size() > states.size())
                 return Result::invalid_argument;
             for (std::size_t n = 0; n < flames->particles.size(); ++n) {
@@ -1120,11 +1188,12 @@ Result RacePresentation::update_combat(ResourceStore& resources, const RaceSessi
     }
     // Removed pools (including replay transitions) must still clear their last
     // submitted state. Pools present this tick already received their final data.
-    for (const auto& [key, visual] : combat_particle_ids_)
-        if (!visual.submitted) {
-            const std::vector<ParticleDrawState> hidden(visual.capacity);
+    for (auto& [key, visual] : combat_particle_ids_)
+        if (!visual.submitted && !visual.cleared) {
+            const auto& hidden = prepare_particle_states(visual.capacity);
             if (renderer_.update_particles(visual.handle, hidden) != Result::ok)
                 return Result::unavailable;
+            visual.cleared = true;
         }
     return Result::ok;
 }
@@ -1224,6 +1293,8 @@ Result RacePresentation::update_damage_visual(ResourceStore& resources,
                     else {
                         auto settings =
                             surface_settings(part, node->flags, source.texture_transparency());
+                        settings.texture_name = std::string(source.texture_path());
+                        settings.vehicle_paint = true;
                         if (chrome)
                             settings.chrome_map = chrome_texture_;
                         surface = renderer_.create_material(visual.paint, settings);
@@ -1242,17 +1313,15 @@ Result RacePresentation::update_damage_visual(ResourceStore& resources,
             std::vector<std::array<float, 2>> uv;
             for (const auto coordinate : part.uv)
                 uv.push_back({coordinate.x, coordinate.y});
-            const auto mesh = renderer_.upload_surface(part.positions, uv, part.indices, surface,
-                                                       part.normals, part.colors);
+            const auto existing = slot < visual.meshes.size() ? visual.meshes[slot] : MeshHandle{};
+            const auto mesh = renderer_.write_dynamic_surface(existing, part.positions, uv,
+                part.indices, surface, part.normals, part.colors);
             if (!mesh.value)
                 return Result::unavailable;
             if (slot < visual.instances.size()) {
-                if (renderer_.set_instance_mesh(visual.instances[slot], mesh) != Result::ok) {
-                    renderer_.destroy_mesh(mesh);
+                if (bind_dynamic_surface(renderer_, visual.meshes[slot], visual.instances[slot],
+                                         mesh) != Result::ok)
                     return Result::unavailable;
-                }
-                renderer_.destroy_mesh(visual.meshes[slot]);
-                visual.meshes[slot] = mesh;
                 visual.levels[slot] = level;
             } else {
                 const auto handle = renderer_.create_instance(mesh);
@@ -1291,22 +1360,14 @@ Result RacePresentation::update_skeletal_visual(ResourceStore& resources, Combat
     if (!skeletal)
         return Result::unavailable;
     if (!beam.mesh.value || beam.frame != skeletal->frame()) {
-        if (beam.instance.value)
-            renderer_.destroy_instance(beam.instance);
-        if (beam.mesh.value)
-            renderer_.destroy_mesh(beam.mesh);
-        beam = {};
         const auto& part = skeletal->geometry();
         std::vector<std::array<float, 2>> uv;
         for (const auto coordinate : part.uv)
             uv.push_back({coordinate.x, coordinate.y});
-        beam.mesh = renderer_.upload_surface(
+        const auto next = renderer_.write_dynamic_surface(beam.mesh,
             part.positions, uv, part.indices,
             material(resources, "Cars/Shared/Textures", part, 0x107), part.normals, part.colors);
-        if (!beam.mesh.value)
-            return Result::unavailable;
-        beam.instance = renderer_.create_instance(beam.mesh);
-        if (!beam.instance.value)
+        if (bind_dynamic_surface(renderer_, beam.mesh, beam.instance, next) != Result::ok)
             return Result::unavailable;
         beam.frame = skeletal->frame();
     }
@@ -1464,7 +1525,7 @@ Result RacePresentation::configure_particles(ResourceStore& resources, std::uint
 Result RacePresentation::update_particles(std::span<const ParticleRenderState> particles) {
     if (!particles_.value)
         return particles.empty() ? Result::ok : Result::unavailable;
-    std::vector<ParticleDrawState> states;
+    auto& states = prepare_particle_states();
     for (const auto& p : particles)
         states.push_back({p.position, p.size, p.color_argb, p.atlas_frame, p.active});
     return renderer_.update_particles(particles_, states);
@@ -1482,21 +1543,35 @@ Result RacePresentation::configure_tire_particles(ResourceStore& resources,
 Result RacePresentation::update_tire_particles(std::span<const ParticleRenderState> particles) {
     if (!tire_particles_.value)
         return particles.empty() ? Result::ok : Result::unavailable;
-    std::vector<ParticleDrawState> states;
+    auto& states = prepare_particle_states();
     for (const auto& p : particles)
         states.push_back({p.position, p.size, p.color_argb, p.atlas_frame, p.active});
     return renderer_.update_particles(tire_particles_, states);
 }
 void RacePresentation::set_skid_marks_visible(bool visible) {
+    skid_marks_visible_ = visible;
     for (const auto& cached : skid_meshes_)
         if (cached.instance.value)
-            renderer_.set_instance_visible(cached.instance, visible);
+            renderer_.set_instance_visible(cached.instance, visible && cached.drawable);
 }
 Result RacePresentation::configure_skid_marks(ResourceStore& resources) {
     MeshPart strip;
     strip.texture = "xxSkidMark.bmp";
     skid_material_ = material(resources, "Textures", strip, 0x125);
-    return skid_material_.value ? Result::ok : Result::unavailable;
+    if (!skid_material_.value)
+        return Result::unavailable;
+    for (auto& slot : skid_meshes_) {
+        if (slot.mesh.value)
+            continue;
+        slot.mesh = renderer_.reserve_dynamic_mesh();
+        if (!slot.mesh.value)
+            break;
+        slot.instance = renderer_.create_instance(slot.mesh);
+        if (!slot.instance.value)
+            return Result::unavailable;
+        renderer_.set_instance_visible(slot.instance, false);
+    }
+    return Result::ok;
 }
 // RE-STUB: 93b4e4c301a5694b55e16977c2e52f4971bd9089659e3d58617c8af2368436c8:function:004e8bda
 // Original triangle-strip geometry is submitted through the host renderer.
@@ -1509,14 +1584,13 @@ Result RacePresentation::update_skid_marks(const std::array<SkidMarkEmitter, 4>&
             auto& cached = skid_meshes_[tire * 5 + index];
             if (cached.revision == strip.revision)
                 continue;
-            if (cached.instance.value)
-                renderer_.destroy_instance(cached.instance);
-            if (cached.mesh.value)
-                renderer_.destroy_mesh(cached.mesh);
-            cached = {};
-            cached.revision = strip.revision;
-            if (strip.vertices.size() < 4)
+            if (strip.vertices.size() < 4) {
+                if (cached.instance.value)
+                    renderer_.set_instance_visible(cached.instance, false);
+                cached.revision = strip.revision;
+                cached.drawable = false;
                 continue;
+            }
             std::vector<Vec3> positions;
             std::vector<std::array<float, 2>> uv;
             std::vector<std::array<float, 4>> colors;
@@ -1534,13 +1608,13 @@ Result RacePresentation::update_skid_marks(const std::array<SkidMarkEmitter, 4>&
                 else
                     indices.insert(indices.end(), {i - 2, i - 1, i});
             }
-            cached.mesh =
-                renderer_.upload_surface(positions, uv, indices, skid_material_, {}, colors);
-            if (!cached.mesh.value)
+            const auto next = renderer_.write_dynamic_surface(cached.mesh, positions, uv, indices,
+                                                               skid_material_, {}, colors);
+            if (bind_dynamic_surface(renderer_, cached.mesh, cached.instance, next) != Result::ok)
                 return Result::unavailable;
-            cached.instance = renderer_.create_instance(cached.mesh);
-            if (!cached.instance.value)
-                return Result::unavailable;
+            cached.drawable = true;
+            cached.revision = strip.revision;
+            renderer_.set_instance_visible(cached.instance, skid_marks_visible_);
         }
     }
     return Result::ok;

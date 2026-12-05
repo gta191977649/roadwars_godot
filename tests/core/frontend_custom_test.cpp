@@ -83,6 +83,18 @@ class ConfigFixture final : public ResourceReader {
 };
 } // namespace
 int main(int argc, char** argv) {
+    {
+        FrontendCustomState icons;
+        icons.screen = "start_race_summary";
+        advance_frontend_action_icons(icons, 1, .045);
+        assert(std::abs(icons.action_radii[0] - 54) < 1e-5f &&
+               std::abs(icons.action_radii[1] - 54) < 1e-5f);
+        advance_frontend_action_icons(icons, 1, .045);
+        assert(icons.action_radii[0] == 36 && icons.action_radii[1] == 72);
+        assert(icons.action_pulse_elapsed < 1e-6);
+        advance_frontend_action_icons(icons, 1, .5);
+        assert(std::abs(icons.action_pulse_elapsed - .5) < 1e-6);
+    }
     assert(frontend_keyboard_name(0x1e) == "A");
     assert(frontend_keyboard_name(0x9c) == "NUMPAD ENTER");
     assert(frontend_keyboard_name(-1).empty());
@@ -114,6 +126,44 @@ int main(int argc, char** argv) {
         if (loaded != Result::ok) {
             std::cerr << error << '\n';
             return 1;
+        }
+        {
+            FrontendCustomState summary;
+            summary.screen = "start_race_summary";
+            summary.racers = {{"Animal", "PLAYER", 12, 25000, true, {}}};
+            assert(load_frontend_summary_records(resources, summary, error) == Result::ok);
+            FrontendSprite garage, start, overlay, cyber14, score;
+            assert(canvas.asset("Start Race Summary/GARAGE/16SelectionIcon.bmp", garage) == Result::ok);
+            assert(canvas.asset("Start Race Summary/START RACE/16SelectionIcon.bmp", start) == Result::ok);
+            assert(canvas.asset("Start Race Summary/16AlphaIcon.bmp", overlay) == Result::ok);
+            assert(canvas.asset("Fonts/16FontCyber14.bmp", cyber14) == Result::ok);
+            assert(canvas.asset("Fonts/16Score12.bmp", score) == Result::ok);
+            assert(garage.width == 256 && garage.height == 256);
+            canvas.begin();
+            assert(FrontendCustom::draw(canvas, summary, error) == Result::ok);
+            bool large{}, small{}, name{}, point{};
+            for (const auto& q : canvas.commands()) {
+                if (q.texture.value == garage.texture.value)
+                    large = q.positions[0][0] == 26 && q.positions[0][1] == 320 &&
+                            q.positions[2][0] == 282 && q.positions[2][1] == 576;
+                if (q.texture.value == start.texture.value)
+                    small = q.positions[0][0] == 504 && q.positions[0][1] == 356 &&
+                            q.positions[2][0] == 632 && q.positions[2][1] == 484;
+                name |= q.texture.value == cyber14.texture.value && q.positions[0][1] == 150;
+                point |= q.texture.value == score.texture.value && q.positions[0][1] ==
+                         155 - canvas.font_height(FrontendFont::score) / 2;
+            }
+            assert(large && small && name && point);
+            summary.selected = 1;
+            advance_frontend_action_icons(summary, 1, .045);
+            canvas.begin();
+            assert(FrontendCustom::draw(canvas, summary, error) == Result::ok);
+            bool halfway{};
+            for (const auto& q : canvas.commands())
+                if (q.texture.value == start.texture.value)
+                    halfway = q.positions[0][0] == 486 && q.positions[0][1] == 338 &&
+                              q.positions[2][0] - q.positions[0][0] == 192;
+            assert(halfway);
         }
         // Dialog geometry and flag=3 text anchoring from 004afd70/004b090a.
         {

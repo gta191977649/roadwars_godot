@@ -64,6 +64,12 @@ void encode(godot::Ref<godot::ConfigFile>& config, const GraphicsSettings& s) {
     SAVE(skid_marks);
     SAVE(car_detail);
     SAVE(chrome_mapping);
+    SAVE_ENUM(pipeline);
+    SAVE(enhanced.shadows);
+    SAVE(enhanced.local_lights);
+    SAVE(enhanced.fog);
+    SAVE(enhanced.glow);
+    SAVE(enhanced.shafts);
 #undef SAVE
 #undef SAVE_ENUM
     config->set_value("graphics", "version", 1);
@@ -99,6 +105,13 @@ GraphicsSettings decode(const godot::Ref<godot::ConfigFile>& config, GraphicsSet
     READ(skid_marks);
     READ(car_detail);
     READ(chrome_mapping);
+    READ_ENUM(pipeline, GraphicsPipeline);
+    READ(enhanced.shadows);
+    READ(enhanced.local_lights);
+    READ(enhanced.fog);
+    READ(enhanced.glow);
+    s.enhanced.shafts = s.enhanced.fog;
+    READ(enhanced.shafts);
 #undef READ
 #undef READ_ENUM
     return s;

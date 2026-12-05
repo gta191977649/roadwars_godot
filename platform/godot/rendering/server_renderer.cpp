@@ -20,6 +20,7 @@
 #include <godot_cpp/variant/packed_vector3_array.hpp>
 #include <godot_cpp/variant/packed_vector4_array.hpp>
 #include <godot_cpp/variant/transform3d.hpp>
+#include <godot_cpp/classes/sub_viewport.hpp>
 #include <iomanip>
 #include <limits>
 #include <sstream>
@@ -27,6 +28,15 @@
 
 namespace roadwars {
 namespace {
+godot::Ref<godot::ShaderMaterial> shader_material(const godot::String& code) {
+    godot::Ref<godot::Shader> shader;
+    shader.instantiate();
+    shader->set_code(code);
+    godot::Ref<godot::ShaderMaterial> material;
+    material.instantiate();
+    material->set_shader(shader);
+    return material;
+}
 godot::Transform3D convert(const Transform& input) {
     godot::Transform3D result;
     for (int axis = 0; axis < 3; ++axis) {
@@ -37,10 +47,155 @@ godot::Transform3D convert(const Transform& input) {
     return result;
 }
 } // namespace
+void ServerRenderer::select_race_pipeline(std::string_view track) {
+    for (auto* lamp : local_lights_)
+        memdelete(lamp);
+    local_lights_.clear();
+    if (shaft_overlay_) {
+        memdelete(shaft_overlay_);
+        shaft_overlay_ = nullptr;
+    }
+    race_shader_cache_.clear();
+    flare_offsets_.clear();
+    light_positions_.clear();
+    if (!enhanced_track_.empty() && environment_.is_valid())
+        reset_classic_environment();
+    enhanced_track_ = track.empty() ? "" : godot::String::utf8(track.data(), track.size()).to_lower().utf8().get_data();
+    race_quality_ = graphics_settings_.enhanced;
+    classic_ = {};
+    classic_.track = enhanced_track_;
+    if (enhanced_track_.empty())
+        return;
+    load_classic_profile();
+    classic_.enhanced = graphics_settings_.pipeline == GraphicsPipeline::enhanced;
+    last_classic_active_ = classic_active();
+    configure_atmosphere_ = true;
+    if (classic_active())
+        server_->viewport_set_anisotropic_filtering_level(viewport_,
+            static_cast<godot::RenderingServer::ViewportAnisotropicFiltering>(classic_.filtering));
+}
+
+void ServerRenderer::configure_enhanced_lighting(float, bool initialize) {
+    if (!initialize)
+        return;
+    if (race_quality_.shafts && classic_.sun_disc && !shaft_overlay_)
+        create_sun_shafts();
+    if (local_lights_.empty())
+        create_local_lights();
+    update_classic_environment();
+}
+
+void ServerRenderer::create_local_lights() {
+    const auto& colour = classic_.lamp_colour;
+    const godot::Color lamp_colour(colour[0], colour[1], colour[2]);
+    godot::Ref<godot::ArrayMesh> lamp_haze;
+    if (race_quality_.shafts && race_quality_.local_lights &&
+        server_->get_current_rendering_method() != "forward_plus") {
+        const auto haze = shader_material(R"(shader_type spatial;
+render_mode unshaded,blend_add,cull_disabled,depth_draw_never;
+uniform vec3 lamp_color : source_color;
+void fragment(){ ALBEDO=lamp_color;
+    ALPHA=0.035*pow(1.0-UV.y,2.0)*smoothstep(0.03,0.25,UV.y)*abs(dot(NORMAL,VIEW)); }
+)");
+        haze->set_shader_parameter("lamp_color",lamp_colour);
+        godot::PackedVector3Array vertices, normals;
+        godot::PackedVector2Array uv;
+        for (int k=0;k<16;++k) {
+            const auto rim=[](int n){return godot::Vector3(3.f*std::cos(n*.392699f),-7.f,3.f*std::sin(n*.392699f));};
+            const auto a=rim(k),b=rim(k+1);
+            const auto normal=a.cross(b).normalized();
+            for (const auto v : {godot::Vector3(),a,b}) {
+                vertices.push_back(v); normals.push_back(normal); uv.push_back({0,-v.y/7});
+            }
+        }
+        godot::Array arrays;
+        arrays.resize(godot::Mesh::ARRAY_MAX);
+        arrays[godot::Mesh::ARRAY_VERTEX]=vertices;
+        arrays[godot::Mesh::ARRAY_NORMAL]=normals;
+        arrays[godot::Mesh::ARRAY_TEX_UV]=uv;
+        lamp_haze.instantiate();
+        lamp_haze->add_surface_from_arrays(godot::Mesh::PRIMITIVE_TRIANGLES,arrays);
+        lamp_haze->surface_set_material(0,haze);
+    }
+    for (int i = 0; i < race_quality_.local_lights * 4; ++i) {
+        auto* lamp = bridge_.create_node<godot::OmniLight3D>("TrackLight");
+        lamp->set_color(lamp_colour);
+        lamp->set_param(godot::Light3D::PARAM_ENERGY, 4.f);
+        lamp->set_param(godot::Light3D::PARAM_RANGE, 18.f);
+        if (lamp_haze.is_valid()) {
+            auto* beam=bridge_.create_node<godot::MeshInstance3D>("DustCone",lamp);
+            beam->set_cast_shadows_setting(godot::GeometryInstance3D::SHADOW_CASTING_SETTING_OFF);
+            beam->set_mesh(lamp_haze);
+        }
+        lamp->hide();
+        local_lights_.push_back(lamp);
+    }
+}
+
+void ServerRenderer::create_sun_shafts() {
+    // Reverse-Z sky samples mask both the disk and the radial scattering behind opaque geometry.
+    const auto material = shader_material(R"(shader_type spatial;
+render_mode unshaded, blend_add, cull_disabled, depth_draw_never, depth_test_disabled, fog_disabled;
+uniform sampler2D depth_tex : hint_depth_texture, repeat_disable, filter_nearest;
+uniform vec3 sun_dir;
+uniform vec3 sun_color : source_color;
+uniform float intensity;
+void vertex() { POSITION=vec4(VERTEX.xy,1.0,1.0); }
+void fragment() {
+    vec4 projected=PROJECTION_MATRIX * vec4(mat3(VIEW_MATRIX)*sun_dir,0.0);
+    vec2 light_uv=projected.xy/max(projected.w,0.001)*vec2(0.5,-0.5)+0.5;
+    vec2 delta=light_uv-SCREEN_UV;
+    float radius=length(delta*vec2(VIEWPORT_SIZE.x/VIEWPORT_SIZE.y,1.0));
+    float strength=0.0;
+    if(projected.w>0.0 && radius<0.44 && all(greaterThan(light_uv,vec2(0.0))) && all(lessThan(light_uv,vec2(1.0)))) {
+        float disk=step(textureLod(depth_tex,light_uv,0.0).r,0.000001);
+        for(int i=1;i<=12;i++) {
+            vec2 uv=SCREEN_UV+delta*(float(i)/13.0);
+            strength+=step(textureLod(depth_tex,uv,0.0).r,0.000001);
+        }
+        strength*=disk*(1.0-smoothstep(0.01,0.44,radius))*exp(-8.0*radius)/12.0;
+    }
+    ALBEDO=sun_color; ALPHA=strength*intensity;
+})");
+    material->set_shader_parameter("sun_dir",light_->get_transform().basis.get_column(2).normalized());
+    material->set_shader_parameter("sun_color",light_->get_color());
+    material->set_shader_parameter("intensity",race_quality_.shafts==2 ? .12f : .075f);
+    godot::Array arrays;
+    arrays.resize(godot::Mesh::ARRAY_MAX);
+    godot::PackedVector3Array vertices;
+    for (const godot::Vector3 p : {godot::Vector3(-1,-1,0),godot::Vector3(3,-1,0),godot::Vector3(-1,3,0)})
+        vertices.push_back(p);
+    arrays[godot::Mesh::ARRAY_VERTEX]=vertices;
+    godot::Ref<godot::ArrayMesh> mesh;
+    mesh.instantiate();
+    mesh->add_surface_from_arrays(godot::Mesh::PRIMITIVE_TRIANGLES,arrays);
+    mesh->surface_set_material(0,material);
+    shaft_overlay_=bridge_.create_node<godot::MeshInstance3D>("SunShafts",camera_);
+    shaft_overlay_->set_position({0,0,-3});
+    shaft_overlay_->set_cast_shadows_setting(godot::GeometryInstance3D::SHADOW_CASTING_SETTING_OFF);
+    shaft_overlay_->set_mesh(mesh);
+}
+
+void ServerRenderer::update_local_lights(const godot::Vector3& eye) {
+    const auto count = std::min(local_lights_.size(), light_positions_.size());
+    std::partial_sort(light_positions_.begin(), light_positions_.begin() + count,
+        light_positions_.end(), [&](const auto& a, const auto& b) {
+            return a.second.distance_squared_to(eye) < b.second.distance_squared_to(eye);
+        });
+    for (size_t i = 0; i < local_lights_.size(); ++i) {
+        const bool visible = classic_active() && classic_.view != 5 && i < count && light_positions_[i].second.distance_squared_to(eye) < 10000.f;
+        if (visible)
+            local_lights_[i]->set_position(light_positions_[i].second);
+        local_lights_[i]->set_visible(visible);
+    }
+}
+
 std::string ServerRenderer::filtered_surface_code(const std::string& source) const {
     auto code = source;
-    const std::string filter = graphics_settings_.texture_filtering == TextureFiltering::linear
-        ? "filter_linear" : "filter_linear_mipmap_anisotropic";
+    const bool anisotropic = classic_active() ? classic_.filtering > 0 :
+        graphics_settings_.texture_filtering != TextureFiltering::linear;
+    const std::string filter = !anisotropic
+        ? (classic_active() ? "filter_linear_mipmap" : "filter_linear") : "filter_linear_mipmap_anisotropic";
     // Keep the original chrome lookup linear; filtering applies to world paint/base textures.
     for (const auto* sampler : {"diffuse_map : source_color, ", "chrome_base_map : "}) {
         const std::string needle = std::string(sampler) + "filter_linear";
@@ -50,12 +205,34 @@ std::string ServerRenderer::filtered_surface_code(const std::string& source) con
     }
     return code;
 }
+godot::Ref<godot::Shader> ServerRenderer::compiled_surface_shader(const std::string& source) {
+    const auto code = filtered_surface_code(source);
+    if (!enhanced_track_.empty()) {
+        const auto cached = race_shader_cache_.find(code);
+        if (cached != race_shader_cache_.end())
+            return cached->second;
+    }
+    godot::Ref<godot::Shader> shader;
+    shader.instantiate();
+    shader->set_code(godot::String(code.c_str()));
+    if (!enhanced_track_.empty())
+        race_shader_cache_.emplace(code, shader);
+    return shader;
+}
+
+void ServerRenderer::refresh_surface_shaders() {
+    for (const auto& [id, code] : material_shader_sources_)
+        materials_.at(id)->set_shader(compiled_surface_shader(code));
+    for (const auto& [id, entry] : instance_color_materials_)
+        entry.material->set_shader(materials_.at(entry.source)->get_shader());
+}
+
 bool ServerRenderer::test_graphics_quality() {
     auto* server = godot::RenderingServer::get_singleton();
-    const auto viewport = server->viewport_create();
+    auto* viewport = memnew(godot::SubViewport);
     bool valid = true;
     {
-        ServerRenderer fixture(viewport);
+        ServerRenderer fixture(*viewport);
         std::vector<std::byte> pixels(16 * 8 * 4, std::byte{127});
         const auto texture = fixture.upload_texture(16, 8, pixels);
         MaterialSettings material;
@@ -79,7 +256,7 @@ bool ServerRenderer::test_graphics_quality() {
                      std::string::npos;
             valid &= code.find("chrome_map : filter_linear, repeat_enable") != std::string::npos;
             if (godot::DisplayServer::get_singleton()->get_name() != "headless") {
-                const auto gpu = server->texture_2d_get(world);
+                const auto gpu = world->get_image();
                 const int divisor = quality == TextureQuality::low ? 4
                     : quality == TextureQuality::medium ? 2 : 1;
                 valid &= gpu.is_valid() && gpu->get_width() == 16 / divisor &&
@@ -99,8 +276,8 @@ bool ServerRenderer::test_graphics_quality() {
             const auto red = fixture.instance_color_materials_.at(first.value).material;
             const auto blue = fixture.instance_color_materials_.at(second.value).material;
             valid &= red != blue;
-            const godot::Vector4 a = server->material_get_param(red, "original_vertex_override");
-            const godot::Vector4 b = server->material_get_param(blue, "original_vertex_override");
+            const godot::Vector4 a = server->material_get_param(red->get_rid(), "original_vertex_override");
+            const godot::Vector4 b = server->material_get_param(blue->get_rid(), "original_vertex_override");
             valid &= a.x == 1 && a.z == 0 && b.x == 0 && b.z == 1;
         }
         fixture.destroy_instance(first);
@@ -113,7 +290,7 @@ bool ServerRenderer::test_graphics_quality() {
         fixture.destroy_texture(texture);
         valid &= fixture.world_textures_.empty() && fixture.texture_sources_.empty();
     }
-    server->free_rid(viewport);
+    memdelete(viewport);
     return valid;
 }
 void ServerRenderer::refresh_world_texture(std::uint64_t texture) {
@@ -134,20 +311,19 @@ void ServerRenderer::refresh_world_texture(std::uint64_t texture) {
                       std::max(1, image->get_height() / divisor), godot::Image::INTERPOLATE_LANCZOS);
     if (image->generate_mipmaps() != godot::OK)
         throw std::runtime_error("Cannot generate world texture mipmaps");
-    const auto replacement = server_->texture_2d_create(image);
-    server_->texture_replace(target->second, replacement);
+    target->second->set_image(image);
 }
-godot::RID ServerRenderer::world_texture(TextureHandle texture) {
+godot::Ref<godot::ImageTexture> ServerRenderer::world_texture(TextureHandle texture) {
     auto found = world_textures_.find(texture.value);
     if (found != world_textures_.end())
         return found->second;
     const auto image = texture_sources_.at(texture.value);
     if (image.is_null())
         throw std::runtime_error("Cannot read world texture source");
-    const auto rid = server_->texture_2d_create(image);
-    world_textures_.emplace(texture.value, rid);
+    const auto resource = godot::ImageTexture::create_from_image(image);
+    world_textures_.emplace(texture.value, resource);
     refresh_world_texture(texture.value);
-    return rid;
+    return resource;
 }
 Result ServerRenderer::apply_graphics_quality(const GraphicsSettings& settings) {
     if (!std::isfinite(settings.render_scale) || settings.render_scale < .5f ||
@@ -181,109 +357,54 @@ Result ServerRenderer::apply_graphics_quality(const GraphicsSettings& settings) 
         for (const auto& [id, rid] : world_textures_)
             refresh_world_texture(id);
     if (filters_changed)
-        for (const auto& [id, code] : material_shader_sources_)
-            server_->shader_set_code(material_shaders_.at(id),
-                                     godot::String(filtered_surface_code(code).c_str()));
+        refresh_surface_shaders();
     return Result::ok;
 }
-ServerRenderer::ServerRenderer(godot::RID viewport, bool original_coordinates)
-    : server_(godot::RenderingServer::get_singleton()), viewport_(viewport),
+ServerRenderer::ServerRenderer(godot::Node& host, bool original_coordinates)
+    : bridge_(host), server_(godot::RenderingServer::get_singleton()),
       original_coordinates_(original_coordinates) {
-    if (!server_ || !viewport.is_valid())
-        throw std::runtime_error("RenderingServer unavailable");
-    scenario_ = server_->scenario_create();
-    camera_ = server_->camera_create();
-    shader_ = server_->shader_create();
-    material_ = server_->material_create();
-    server_->shader_set_code(shader_, "shader_type spatial; render_mode unshaded, cull_disabled; "
-                                      "void fragment() { ALBEDO = vec3(0.15, 0.8, 0.55); }");
-    server_->material_set_shader(material_, shader_);
-    server_->viewport_set_scenario(viewport_, scenario_);
-    server_->viewport_attach_camera(viewport_, camera_);
+    auto* viewport = godot::Object::cast_to<godot::Viewport>(&host);
+    viewport_ = (viewport ? viewport : host.get_viewport())->get_viewport_rid();
+    camera_ = bridge_.create_node<godot::Camera3D>("Camera");
+    camera_->set_current(true);
+    material_ = shader_material("shader_type spatial; render_mode unshaded, cull_disabled; "
+                                "void fragment() { ALBEDO = vec3(0.15, 0.8, 0.55); }");
 }
 void ServerRenderer::set_instance_visible(InstanceHandle handle, bool visible) {
-    if (visible)
-        invisible_instances_.erase(handle.value);
-    else
-        invisible_instances_.insert(handle.value);
-    const auto found = instances_.find(handle.value);
-    if (found != instances_.end())
-        server_->instance_set_visible(found->second, visible && !camera_hidden_.contains(handle.value));
+    if (const auto found = instances_.find(handle.value); found != instances_.end()) {
+        auto& model = bridge_.model(handle);
+        model.visible = visible;
+        found->second->set_visible(model.visible && !model.camera_hidden);
+    }
 }
 void ServerRenderer::set_instance_camera_hidden(InstanceHandle handle, bool hidden) {
-    if (hidden)
-        camera_hidden_.insert(handle.value);
-    else
-        camera_hidden_.erase(handle.value);
-    const auto found = instances_.find(handle.value);
-    if (found != instances_.end())
-        server_->instance_set_visible(found->second, !hidden && !invisible_instances_.contains(handle.value));
+    if (const auto found = instances_.find(handle.value); found != instances_.end()) {
+        auto& model = bridge_.model(handle);
+        model.camera_hidden = hidden;
+        found->second->set_visible(model.visible && !model.camera_hidden);
+    }
 }
 ServerRenderer::~ServerRenderer() {
-    if (hud_canvas_.is_valid()) {
-        server_->canvas_item_clear(hud_item_);
-        server_->free_rid(hud_item_);
-        server_->viewport_remove_canvas(viewport_, hud_canvas_);
-        server_->free_rid(hud_canvas_);
-    }
-    server_->viewport_attach_camera(viewport_, {});
-    server_->viewport_set_scenario(viewport_, {});
     while (!particle_systems_.empty())
         destroy_particles({particle_systems_.begin()->first});
-    for (auto [key, rid] : particle_process_shaders_)
-        server_->free_rid(rid);
-    for (auto [key, rid] : particle_draw_shaders_)
-        server_->free_rid(rid);
-    for (auto [key, rid] : instances_)
-        server_->free_rid(rid);
-    for (const auto& [key, color] : instance_color_materials_)
-        server_->free_rid(color.material);
-    for (auto [key, rid] : meshes_)
-        server_->free_rid(rid);
-    for (auto [key, rid] : materials_)
-        server_->free_rid(rid);
-    for (auto [key, rid] : material_shaders_)
-        server_->free_rid(rid);
-    for (auto [key, rid] : textures_)
-        server_->free_rid(rid);
-    for (auto [key, rid] : world_textures_)
-        server_->free_rid(rid);
-    if (light_instance_.is_valid())
-        server_->free_rid(light_instance_);
-    if (light_.is_valid())
-        server_->free_rid(light_);
-    if (sky_.is_valid()) {
-        server_->environment_set_sky(environment_, {});
-        server_->free_rid(sky_);
-    }
-    // The dummy renderer can return no sky RID while allocating its material
-    // and shader. Those resources still belong to this owner.
-    if (sky_material_.is_valid())
-        server_->free_rid(sky_material_);
-    if (sky_shader_.is_valid())
-        server_->free_rid(sky_shader_);
-    if (environment_.is_valid()) {
-        server_->scenario_set_environment(scenario_, {});
-        server_->free_rid(environment_);
-    }
-    server_->free_rid(material_);
-    server_->free_rid(shader_);
-    server_->free_rid(camera_);
-    server_->free_rid(scenario_);
+    while (!instances_.empty())
+        destroy_instance({instances_.begin()->first});
+    meshes_.clear();
+    materials_.clear();
+    clear_sky();
+
 }
 Result ServerRenderer::draw_hud(std::span<const HudQuad> quads) {
-    if (!hud_canvas_.is_valid()) {
+    if (!hud_canvas_) {
         if (quads.empty())
             return Result::ok;
-        hud_canvas_ = server_->canvas_create();
-        hud_item_ = server_->canvas_item_create();
-        server_->viewport_attach_canvas(viewport_, hud_canvas_);
-        server_->viewport_set_canvas_stacking(viewport_, hud_canvas_, 10, 0);
-        server_->canvas_item_set_parent(hud_item_, hud_canvas_);
-        server_->canvas_item_set_default_texture_filter(
-            hud_item_, godot::RenderingServer::CANVAS_ITEM_TEXTURE_FILTER_NEAREST);
+        hud_canvas_ = bridge_.create_node<godot::CanvasLayer>("Frontend");
+        hud_canvas_->set_layer(10);
+        hud_control_ = bridge_.create_node<CanvasDrawList>("Quads", hud_canvas_);
+        hud_control_->set_texture_filter(godot::CanvasItem::TEXTURE_FILTER_NEAREST);
+        resize_hud(hud_width_, hud_height_);
     }
-    server_->canvas_item_clear(hud_item_);
+    hud_control_->clear();
     aspect_hud_pixels_.clear();
     for (const auto& quad : quads) {
         const auto texture = textures_.find(quad.texture.value);
@@ -310,8 +431,7 @@ Result ServerRenderer::draw_hud(std::span<const HudQuad> quads) {
         }
         if (quad.preserve_aspect)
             aspect_hud_pixels_.push_back(pixels);
-        server_->canvas_item_add_triangle_array(hud_item_, indices, points, colors, uv, {}, {},
-                                                texture->second);
+        hud_control_->append(indices, points, colors, uv, texture->second);
     }
     return Result::ok;
 }
@@ -320,16 +440,16 @@ void ServerRenderer::resize_hud(float width, float height) {
         hud_width_ = width;
         hud_height_ = height;
     }
-    if (!hud_canvas_.is_valid() || width <= 0 || height <= 0)
+    if (!hud_canvas_ || width <= 0 || height <= 0)
         return;
     godot::Transform2D transform;
     transform[0] = {width / 640, 0};
     transform[1] = {0, height / 480};
-    server_->viewport_set_canvas_transform(viewport_, hud_canvas_, transform);
+    hud_canvas_->set_transform(transform);
 }
 void ServerRenderer::set_hud_visible(bool visible) {
-    if (hud_item_.is_valid())
-        server_->canvas_item_set_visible(hud_item_, visible);
+    if (hud_control_)
+        hud_control_->set_visible(visible);
 }
 MeshHandle ServerRenderer::upload_mesh(std::span<const Vec3> vertices,
                                        std::span<const std::uint32_t> indices) {
@@ -349,11 +469,12 @@ MeshHandle ServerRenderer::upload_mesh(std::span<const Vec3> vertices,
     arrays[godot::RenderingServer::ARRAY_VERTEX] = positions;
     arrays[godot::RenderingServer::ARRAY_INDEX] = triangles;
     trace_resource(FrameResource::mesh);
-    const auto rid = server_->mesh_create();
-    server_->mesh_add_surface_from_arrays(rid, godot::RenderingServer::PRIMITIVE_TRIANGLES, arrays);
-    server_->mesh_surface_set_material(rid, 0, material_);
+    godot::Ref<godot::ArrayMesh> geometry;
+    geometry.instantiate();
+    geometry->add_surface_from_arrays(godot::Mesh::PRIMITIVE_TRIANGLES, arrays);
+    geometry->surface_set_material(0, material_);
     const auto id = next_handle_++;
-    meshes_.emplace(id, rid);
+    meshes_.emplace(id, geometry);
     return {id};
 }
 InstanceHandle ServerRenderer::create_instance(MeshHandle mesh) {
@@ -361,18 +482,45 @@ InstanceHandle ServerRenderer::create_instance(MeshHandle mesh) {
     if (found == meshes_.end())
         return {};
     trace_resource(FrameResource::instance);
-    auto rid = server_->instance_create2(found->second, scenario_);
     const auto id = next_handle_++;
-    instances_.emplace(id, rid);
-    instance_meshes_.emplace(id, mesh.value);
+    const auto* parent = bridge_.model_parent();
+    const auto& model = bridge_.create({id}, mesh, parent ? parent->get_instance_id() : 0);
+    auto* node = bridge_.create_node<godot::MeshInstance3D>(
+        "Mesh_" + godot::String::num_uint64(id), bridge_.model_parent());
+    node->set_mesh(meshes_.at(model.mesh.value));
+    if (!enhanced_track_.empty() && parent && parent->get_child_count() == 1 &&
+        godot::String(parent->get_name()).to_lower().contains("flare"))
+        flare_offsets_[id] = node->get_aabb().get_center();
+    instances_.emplace(id, node);
     return {id};
 }
 Result ServerRenderer::update_instance(InstanceHandle instance, const Transform& transform) {
     auto found = instances_.find(instance.value);
     if (found == instances_.end())
         return Result::not_found;
-    const auto pose =
-        convert(original_coordinates_ ? original_object_to_godot(transform) : transform);
+    bridge_.stage(instance, transform);
+    if (!interpolation_enabled_ || static_instances_.contains(instance.value))
+        publish_entity_frame();
+    return Result::ok;
+}
+void ServerRenderer::publish_entity_frame() {
+    if (!bridge_.has_pending())
+        return;
+    bridge_.publish();
+    const auto& frame = bridge_.current();
+    for (const auto& [id, transform] : frame.transforms)
+        apply_pose(id, transform);
+    if (frame.camera)
+        apply_camera(frame.camera->transform, frame.camera->vertical_fov);
+}
+void ServerRenderer::apply_pose(InstanceHandle instance, const Transform& transform) {
+    const auto pose = convert(original_coordinates_ ? original_object_to_godot(transform) : transform);
+    if (!flare_offsets_.empty() && static_instances_.contains(instance.value)) {
+        if (auto it = flare_offsets_.find(instance.value); it != flare_offsets_.end()) {
+            light_positions_.emplace_back(instance.value, pose.xform(it->second));
+            flare_offsets_.erase(it);
+        }
+    }
     if (!static_instances_.contains(instance.value)) {
         const auto cached =
             instance_poses_.try_emplace(instance.value, PoseHistory{pose, pose, {}}).first;
@@ -383,21 +531,19 @@ Result ServerRenderer::update_instance(InstanceHandle instance, const Transform&
     if (!interpolation_enabled_ || static_instances_.contains(instance.value)) {
         if (auto cached = instance_poses_.find(instance.value); cached != instance_poses_.end())
             cached->second.presented = pose;
-        server_->instance_set_transform(found->second, pose);
+        instances_.at(instance.value)->set_transform(pose);
     }
-    return Result::ok;
 }
 Result ServerRenderer::set_instance_mesh(InstanceHandle instance, MeshHandle mesh) {
     const auto target = instances_.find(instance.value);
     const auto source = meshes_.find(mesh.value);
     if (target == instances_.end() || source == meshes_.end())
         return Result::not_found;
-    server_->instance_set_base(target->second, source->second);
-    instance_meshes_[instance.value] = mesh.value;
+    target->second->set_mesh(source->second);
+    bridge_.model(instance).mesh = mesh;
     if (const auto color = instance_color_materials_.find(instance.value);
         color != instance_color_materials_.end()) {
-        server_->instance_geometry_set_material_override(target->second, {});
-        server_->free_rid(color->second.material);
+        target->second->set_material_override({});
         instance_color_materials_.erase(color);
     }
     return Result::ok;
@@ -414,44 +560,48 @@ Result ServerRenderer::update_texture(TextureHandle texture, std::uint32_t width
     std::memcpy(pixels.ptrw(), rgba.data(), rgba.size());
     const auto image =
         godot::Image::create_from_data(width, height, false, godot::Image::FORMAT_RGBA8, pixels);
-    server_->texture_2d_update(target->second, image, 0);
+    target->second->update(image);
     texture_sources_[texture.value] = image;
     if (world_textures_.contains(texture.value))
         refresh_world_texture(texture.value);
     return Result::ok;
 }
-Result ServerRenderer::set_instance_vertex_color(InstanceHandle instance, std::uint32_t color) {
+Result ServerRenderer::prewarm_instance_color(InstanceHandle instance) {
     const auto found = instances_.find(instance.value);
     if (found == instances_.end())
         return Result::not_found;
     auto override = instance_color_materials_.find(instance.value);
     if (override == instance_color_materials_.end()) {
-        const auto mesh = instance_meshes_.find(instance.value);
-        if (mesh == instance_meshes_.end())
-            return Result::not_found;
-        const auto source = mesh_materials_.find(mesh->second);
+        const auto source = mesh_materials_.find(bridge_.model(instance).mesh.value);
         if (source == mesh_materials_.end() || !materials_.contains(source->second))
             return Result::not_found;
         // Static world instances must not consume the Compatibility renderer's
         // limited global instance-uniform buffer. Only recolored effects own a copy.
-        const auto material = server_->material_create();
+        godot::Ref<godot::ShaderMaterial> material;
+        material.instantiate();
         trace_resource(FrameResource::material);
-        const auto shader = material_shaders_.at(source->second);
-        server_->material_set_shader(material, shader);
-        const auto parameters = server_->get_shader_parameter_list(shader);
+        const auto shader = materials_.at(source->second)->get_shader();
+        material->set_shader(shader);
+        const auto parameters = server_->get_shader_parameter_list(shader->get_rid());
         for (int i = 0; i < parameters.size(); ++i) {
             const godot::Dictionary parameter = parameters[i];
             const godot::StringName name = parameter["name"];
-            const auto value = server_->material_get_param(materials_.at(source->second), name);
+            const auto value = materials_.at(source->second)->get_shader_parameter(name);
             if (value.get_type() != godot::Variant::NIL)
-                server_->material_set_param(material, name, value);
+                material->set_shader_parameter(name, value);
         }
         override = instance_color_materials_.emplace(
             instance.value, ColorMaterial{material, source->second}).first;
-        server_->instance_geometry_set_material_override(found->second, material);
+        found->second->set_material_override(material);
     }
+    return Result::ok;
+}
+Result ServerRenderer::set_instance_vertex_color(InstanceHandle instance, std::uint32_t color) {
+    const auto result = prewarm_instance_color(instance);
+    if (result != Result::ok)
+        return result;
     server_->material_set_param(
-        override->second.material, "original_vertex_override",
+        instance_color_materials_.at(instance.value).material->get_rid(), "original_vertex_override",
         godot::Vector4(((color >> 16) & 255) / 255.f, ((color >> 8) & 255) / 255.f,
                        (color & 255) / 255.f, ((color >> 24) & 255) / 255.f));
     return Result::ok;
@@ -464,24 +614,26 @@ void ServerRenderer::set_instance_static(InstanceHandle instance, bool is_static
         static_instances_.erase(instance.value);
 }
 void ServerRenderer::reset_instance_interpolation(InstanceHandle instance) {
+    publish_entity_frame();
     const auto found = instance_poses_.find(instance.value);
     if (found != instance_poses_.end())
         found->second.previous = found->second.current;
 }
 void ServerRenderer::destroy_instance(InstanceHandle instance) {
-    camera_hidden_.erase(instance.value);
-    invisible_instances_.erase(instance.value);
+    if (!local_lights_.empty()) {
+        flare_offsets_.erase(instance.value);
+        std::erase_if(light_positions_, [&](const auto& p) { return p.first == instance.value; });
+    }
+    bridge_.retire(instance);
     static_instances_.erase(instance.value);
     instance_poses_.erase(instance.value);
-    instance_meshes_.erase(instance.value);
     auto found = instances_.find(instance.value);
     if (found != instances_.end()) {
-        server_->free_rid(found->second);
+        bridge_.retire_mesh(found->second);
         instances_.erase(found);
     }
     if (const auto color = instance_color_materials_.find(instance.value);
         color != instance_color_materials_.end()) {
-        server_->free_rid(color->second.material);
         instance_color_materials_.erase(color);
     }
 }
@@ -489,20 +641,26 @@ void ServerRenderer::destroy_mesh(MeshHandle mesh) {
     mesh_materials_.erase(mesh.value);
     auto found = meshes_.find(mesh.value);
     if (found != meshes_.end()) {
-        server_->free_rid(found->second);
         meshes_.erase(found);
     }
 }
 void ServerRenderer::update_camera(const Transform& transform, float fov) {
+    bridge_.stage_camera(transform, fov);
+    if (!interpolation_enabled_)
+        publish_entity_frame();
+}
+void ServerRenderer::apply_camera(const Transform& transform, float fov) {
     camera_fov_ = fov;
     camera_pose_.current =
         convert(original_coordinates_ ? original_camera_to_godot(transform) : transform);
+    if (!local_lights_.empty())
+        update_local_lights(camera_pose_.current.origin);
     if (!interpolation_enabled_) {
         camera_pose_.presented = camera_pose_.current;
         presented_camera_fov_ = fov;
-        server_->camera_set_transform(camera_, camera_pose_.presented);
-        server_->camera_set_perspective(
-            camera_, fov, original_coordinates_ ? (first_person_ ? .1f : scene_settings_.near_distance) : 0.05f,
+        camera_->set_transform(camera_pose_.presented);
+        camera_->set_perspective(
+            fov, original_coordinates_ ? (first_person_ ? .1f : scene_settings_.near_distance) : 0.05f,
             original_coordinates_ ? scene_settings_.far_distance : 2000.0f);
     }
 }
@@ -510,10 +668,10 @@ void ServerRenderer::update_camera(const Transform& transform, float fov) {
 // independently of track contacts, the recovered camera, or a GPU readback.
 bool ServerRenderer::test_interpolation_history() {
     auto* server = godot::RenderingServer::get_singleton();
-    const auto viewport = server->viewport_create();
+    auto* viewport = memnew(godot::SubViewport);
     bool valid = true;
     try {
-        ServerRenderer fixture(viewport);
+        ServerRenderer fixture(*viewport);
         const std::array<Vec3, 3> vertices{{{0, 0, 0}, {1, 0, 0}, {0, 1, 0}}};
         const std::array<std::uint32_t, 3> indices{0, 1, 2};
         const auto mesh = fixture.upload_mesh(vertices, indices);
@@ -560,6 +718,15 @@ bool ServerRenderer::test_interpolation_history() {
             fixture.present_interpolated(0);
             valid &= fixture.instance_poses_.at(body.value).presented ==
                      fixture.instance_poses_.at(body.value).current;
+            {
+                PresentationCounters counters{};
+                auto* previous = active_presentation_counters;
+                active_presentation_counters = &counters;
+                fixture.present_interpolated(.5);
+                active_presentation_counters = previous;
+                valid &= counters[static_cast<std::size_t>(PresentationMetric::transform_submissions)] == 0;
+                valid &= counters[static_cast<std::size_t>(PresentationMetric::transform_skips)] == 2;
+            }
             // Reset/teleport must snap at every render fraction.
             pose.origin.z = -100;
             fixture.update_instance(body, pose);
@@ -589,13 +756,18 @@ bool ServerRenderer::test_interpolation_history() {
         const auto texture = fixture.upload_texture(1, 1, white);
         const auto material = fixture.create_material(texture, MaterialSettings{});
         fixture.prewarm_particles(15, material, false, false);
+        fixture.prewarm_particles(15, material, false, false);
+        const auto reserved_count = fixture.particle_systems_.size();
         const auto first = fixture.create_particles(15, material);
         const auto second = fixture.create_particles(15, material);
+        valid &= reserved_count == 2 && fixture.particle_systems_.size() == reserved_count &&
+                 fixture.particle_warmups_.empty() && first.value != second.value;
         const auto& a = fixture.particle_systems_.at(first.value);
         const auto& b = fixture.particle_systems_.at(second.value);
         const bool native = godot::DisplayServer::get_singleton()->get_name() != "headless";
         if (native) {
-            valid &= a.process_shader == b.process_shader && a.draw_shader == b.draw_shader;
+            valid &= a.process_material->get_shader() == b.process_material->get_shader() &&
+                     a.draw_material->get_shader() == b.draw_material->get_shader();
             valid &= a.process_material != b.process_material && a.draw_material != b.draw_material;
         }
         std::array<ParticleDrawState, 15> red{}, blue{};
@@ -604,9 +776,9 @@ bool ServerRenderer::test_interpolation_history() {
         valid &= fixture.update_particles(first, red) == Result::ok;
         valid &= fixture.update_particles(second, blue) == Result::ok;
         const godot::PackedVector4Array first_positions =
-            server->material_get_param(a.process_material, "slot_position");
+            server->material_get_param(a.process_material->get_rid(), "slot_position");
         const godot::PackedVector4Array second_positions =
-            server->material_get_param(b.process_material, "slot_position");
+            server->material_get_param(b.process_material->get_rid(), "slot_position");
         // The headless dummy renderer does not retain material parameter arrays.
         // Exercise uniform isolation on the native renderer, without indexing
         // unavailable readbacks in the dependency-free timing smoke.
@@ -618,7 +790,7 @@ bool ServerRenderer::test_interpolation_history() {
         valid &= !b.has_active_particles;
         if (native) {
             const godot::PackedVector4Array cleared =
-                server->material_get_param(b.process_material, "slot_color");
+                server->material_get_param(b.process_material->get_rid(), "slot_color");
             valid &= cleared.size() == 15 && cleared[0].w == 0;
         }
         // Inactive positions are irrelevant. A second empty submission must not
@@ -627,15 +799,36 @@ bool ServerRenderer::test_interpolation_history() {
         valid &= fixture.update_particles(second, retired) == Result::ok;
         if (native) {
             const godot::PackedVector4Array unchanged =
-                server->material_get_param(b.process_material, "slot_position");
+                server->material_get_param(b.process_material->get_rid(), "slot_position");
             valid &= unchanged.size() == 15 && unchanged[0].x == 0;
         }
         valid &= fixture.update_particles(second, blue) == Result::ok;
         valid &= b.has_active_particles;
         if (native) {
             const godot::PackedVector4Array reactivated =
-                server->material_get_param(b.process_material, "slot_position");
+                server->material_get_param(b.process_material->get_rid(), "slot_position");
             valid &= reactivated.size() == 15 && reactivated[0].x == 2;
+        }
+        // Custom geometry may alternate with ordinary particles in the same pool.
+        blue[0].custom_triangle = true;
+        blue[0].triangle = {{{-2, -3, 0}, {4, 5, 0}, {6, 7, 0}}};
+        valid &= fixture.update_particles(second, blue) == Result::ok;
+        if (native) {
+            const godot::PackedVector4Array triangle =
+                server->material_get_param(b.draw_material->get_rid(), "slot_triangle_ab");
+            valid &= triangle.size() == 15 && triangle[0].x == -2 && triangle[0].w == 5;
+        }
+        blue[0].custom_triangle = false;
+        for (int i = 0; i < 4; ++i) {
+            blue[0].position.x = 10 + i;
+            valid &= fixture.update_particles(second, blue) == Result::ok;
+            if (native) {
+                const godot::PackedVector4Array positions =
+                    server->material_get_param(b.process_material->get_rid(), "slot_position");
+                const godot::PackedVector4Array data =
+                    server->material_get_param(b.process_material->get_rid(), "slot_data");
+                valid &= positions.size() == 15 && positions[0].x == 10 + i && data[0].w == 0;
+            }
         }
         fixture.destroy_particles(first);
         valid &= fixture.update_particles(second, blue) == Result::ok;
@@ -644,10 +837,11 @@ bool ServerRenderer::test_interpolation_history() {
     } catch (...) {
         valid = false;
     }
-    server->free_rid(viewport);
+    memdelete(viewport);
     return valid;
 }
-godot::Dictionary ServerRenderer::presentation_snapshot() const {
+godot::Dictionary ServerRenderer::presentation_snapshot() {
+    publish_entity_frame();
     const auto history = [](const PoseHistory& pose) {
         godot::Dictionary result;
         result["previous"] = pose.previous;
@@ -663,7 +857,7 @@ godot::Dictionary ServerRenderer::presentation_snapshot() const {
         quads.push_back(quad);
     }
     result["aspect_hud_pixels"] = quads;
-    result["camera_hidden_instances"] = static_cast<int>(camera_hidden_.size());
+    result["camera_hidden_instances"] = static_cast<int>(bridge_.camera_hidden_count());
     result["camera_near"] = first_person_ ? .1f : scene_settings_.near_distance;
     result["chrome_materials"] = static_cast<int>(chrome_materials_.size());
     result["chrome_mapping_enabled"] = chrome_options_.enabled.value_or(false);
@@ -677,17 +871,20 @@ godot::Dictionary ServerRenderer::presentation_snapshot() const {
     return result;
 }
 void ServerRenderer::begin_simulation_tick() {
+    publish_entity_frame();
     for (auto& [id, pose] : instance_poses_)
         pose.previous = pose.current;
     camera_pose_.previous = camera_pose_.current;
     previous_camera_fov_ = camera_fov_;
 }
 void ServerRenderer::set_paused(bool paused) {
+    particles_paused_ = paused;
     for (const auto& [id, system] : particle_systems_)
-        server_->particles_set_speed_scale(system.particles, paused ? 0 : 1);
+        system.node->set_speed_scale(paused ? 0 : 1);
 }
 void ServerRenderer::reset_interpolation() { begin_simulation_tick(); }
 void ServerRenderer::reset_camera_interpolation() {
+    publish_entity_frame();
     camera_pose_.previous = camera_pose_.current;
     previous_camera_fov_ = camera_fov_;
 }
@@ -699,28 +896,35 @@ void ServerRenderer::set_interpolation_enabled(bool enabled) {
         present_interpolated(1);
     interpolation_enabled_ = enabled;
 }
-Vec3 ServerRenderer::interpolated_camera_position(double alpha) const {
+Vec3 ServerRenderer::interpolated_camera_position(double alpha) {
+    publish_entity_frame();
     const auto pose =
         camera_pose_.previous.interpolate_with(camera_pose_.current, std::clamp(alpha, 0.0, 1.0));
     Vec3 position{pose.origin.x, pose.origin.y, pose.origin.z};
     return original_coordinates_ ? original_to_godot(position) : position;
 }
 void ServerRenderer::present_interpolated(double alpha) {
+    publish_entity_frame();
     const auto weight = static_cast<float>(std::clamp(alpha, 0.0, 1.0));
     for (auto& [id, pose] : instance_poses_) {
         // Also submit settled histories: their last displayed pose may still be
         // between the preceding snapshots when an owner stops updating.
-        pose.presented = pose.previous.interpolate_with(pose.current, weight);
-        server_->instance_set_transform(instances_.at(id), pose.presented);
+        if (pose.previous == pose.current && pose.presented == pose.current) {
+            count_presentation(PresentationMetric::transform_skips);
+            continue;
+        }
+        bridge_.interpolate(pose, *instances_.at(id), weight);
+        count_presentation(PresentationMetric::transform_submissions);
     }
     const auto camera = camera_pose_.previous.interpolate_with(camera_pose_.current, weight);
     camera_pose_.presented = camera;
-    server_->camera_set_transform(camera_, camera);
+    camera_->set_transform(camera);
     presented_camera_fov_ = previous_camera_fov_ + (camera_fov_ - previous_camera_fov_) * weight;
-    server_->camera_set_perspective(camera_, presented_camera_fov_, first_person_ ? .1f : scene_settings_.near_distance,
+    camera_->set_perspective(presented_camera_fov_, first_person_ ? .1f : scene_settings_.near_distance,
                                     scene_settings_.far_distance);
 }
-RaceDebugCamera ServerRenderer::race_debug_camera(double alpha) const {
+RaceDebugCamera ServerRenderer::race_debug_camera(double alpha) {
+    publish_entity_frame();
     const auto pose =
         camera_pose_.previous.interpolate_with(camera_pose_.current, std::clamp(alpha, 0.0, 1.0));
     const auto vector = [&](godot::Vector3 v) {
@@ -737,13 +941,11 @@ RaceDebugCamera ServerRenderer::race_debug_camera(double alpha) const {
 }
 std::size_t ServerRenderer::live_rids() const {
     return meshes_.size() + instances_.size() + textures_.size() + world_textures_.size() +
-           materials_.size() + instance_color_materials_.size() +
-           material_shaders_.size() + 4 + (environment_.is_valid() ? 1 : 0) +
-           (light_.is_valid() ? 1 : 0) + (light_instance_.is_valid() ? 1 : 0) +
-           (sky_.is_valid() ? 1 : 0) + (sky_material_.is_valid() ? 1 : 0) +
-           (sky_shader_.is_valid() ? 1 : 0) + particle_systems_.size() * 5 +
+           materials_.size() * 2 + instance_color_materials_.size() + 3 + (environment_.is_valid() ? 1 : 0) +
+           (light_ ? 2 : 0) +
+           (sky_.is_valid() ? 1 : 0) + (sky_material_.is_valid() ? 2 : 0) + particle_systems_.size() * 5 +
            particle_process_shaders_.size() + particle_draw_shaders_.size() +
-           (hud_canvas_.is_valid() ? 2 : 0);
+           ((hud_canvas_ != nullptr) ? 2 : 0);
 }
 TextureHandle ServerRenderer::upload_texture(std::uint32_t width, std::uint32_t height,
                                              std::span<const std::byte> rgba) {
@@ -755,11 +957,46 @@ TextureHandle ServerRenderer::upload_texture(std::uint32_t width, std::uint32_t 
     const auto image =
         godot::Image::create_from_data(width, height, false, godot::Image::FORMAT_RGBA8, pixels);
     trace_resource(FrameResource::texture);
-    const auto rid = server_->texture_2d_create(image);
+    const auto resource = godot::ImageTexture::create_from_image(image);
     const auto id = next_handle_++;
-    textures_.emplace(id, rid);
+    textures_.emplace(id, resource);
     texture_sources_.emplace(id, image);
     return {id};
+}
+std::string ServerRenderer::surface_shader(const MaterialSettings& settings, bool enhanced) const {
+    std::string code;
+    const auto define = [&](bool enabled, const char* name) {
+        if (enabled)
+            code += std::string("#define ") + name + "\n";
+    };
+    const auto name = godot::String::utf8(settings.texture_name.c_str()).get_file().to_lower();
+    const bool world = settings.texture_name.starts_with("Tracks/") &&
+                       settings.texture_name.find("/World/") != std::string::npos;
+    const bool glass = name.contains("glass") || name.contains("windshield");
+    const bool rubber = name.contains("wheel") || name.contains("tire");
+    const bool paint = !rubber && !glass && (settings.vehicle_paint || settings.chrome_map.value);
+    const bool lit = enhanced && settings.depth_test && settings.alpha_mode != AlphaMode::additive &&
+                     (!settings.billboard_y || world) &&
+                     (settings.alpha_mode != AlphaMode::blend || world || paint || glass);
+    define(lit && rubber, "RW_RUBBER");
+    define(lit && glass, "RW_GLASS");
+    define(lit && world && settings.billboard_y, "RW_LEAF");
+    define(lit, "RW_ENHANCED");
+    define(enhanced && settings.alpha_mode == AlphaMode::cutout,
+           "RW_ALPHA_SCISSOR");
+    define(lit && paint, "RW_PAINT");
+    define(settings.unshaded && !lit, "RW_UNSHADED");
+    define(!lit && settings.chrome_map.value != 0, "RW_CHROME");
+    define(settings.depth_write && settings.depth_test, "RW_DEPTH_WRITE");
+    define(!settings.depth_test, "RW_NO_DEPTH_TEST");
+    define(settings.fog && !enhanced, "RW_FOG");
+    define(settings.alpha_mode == AlphaMode::additive, "RW_ADDITIVE");
+    define(settings.opaque_alpha_only, "RW_OPAQUE_ALPHA_ONLY");
+    define(settings.billboard_y, "RW_BILLBOARD_Y");
+    define(settings.alpha_mode == AlphaMode::blend || settings.alpha_mode == AlphaMode::additive ||
+               (settings.alpha_mode == AlphaMode::cutout && !settings.opaque_alpha_only),
+           "RW_ALPHA");
+    return shaders::shader_variant(shaders::original_surface, code);
 }
 MaterialHandle ServerRenderer::create_material(TextureHandle texture, std::array<float, 4> color,
                                                bool transparent) {
@@ -779,63 +1016,45 @@ MaterialHandle ServerRenderer::create_material(TextureHandle texture,
     if (settings.chrome_map.value && chrome == textures_.end())
         return {};
     trace_resource(FrameResource::material);
-    const auto rid = server_->material_create();
-    const auto shader = server_->shader_create();
-    std::string code;
-    const auto define = [&](bool enabled, const char* name) {
-        if (enabled)
-            code += std::string("#define ") + name + "\n";
-    };
-    define(settings.unshaded, "RW_UNSHADED");
-    define(settings.chrome_map.value != 0, "RW_CHROME");
-    define(settings.depth_write && settings.depth_test, "RW_DEPTH_WRITE");
-    define(!settings.depth_test, "RW_NO_DEPTH_TEST");
-    define(settings.fog, "RW_FOG");
-    define(settings.alpha_mode == AlphaMode::additive, "RW_ADDITIVE");
-    define(settings.opaque_alpha_only, "RW_OPAQUE_ALPHA_ONLY");
-    define(settings.billboard_y, "RW_BILLBOARD_Y");
-    define(settings.alpha_mode == AlphaMode::blend || settings.alpha_mode == AlphaMode::additive ||
-               (settings.alpha_mode == AlphaMode::cutout && !settings.opaque_alpha_only),
-           "RW_ALPHA");
-    code = shaders::shader_variant(shaders::original_surface, code);
-    const auto source_code = code;
-    server_->shader_set_code(shader, godot::String(filtered_surface_code(code).c_str()));
-    server_->material_set_shader(rid, shader);
+    const auto source_code = surface_shader(settings, classic_active());
+    godot::Ref<godot::ShaderMaterial> surface;
+    surface.instantiate();
+    surface->set_shader(compiled_surface_shader(source_code));
     const auto world = world_texture(texture);
-    server_->material_set_param(rid, "diffuse_map", world);
+    surface->set_shader_parameter("diffuse_map", world);
     if (settings.chrome_map.value) {
-        server_->material_set_param(rid, "chrome_map", chrome->second);
-        server_->material_set_param(rid, "chrome_base_map", world);
-        server_->material_set_param(rid, "chrome_material_color",
+        surface->set_shader_parameter("chrome_map", chrome->second);
+        surface->set_shader_parameter("chrome_base_map", world);
+        surface->set_shader_parameter("chrome_material_color",
             godot::Color(settings.color[0], settings.color[1], settings.color[2], settings.color[3]));
         const auto direction = original_coordinates_
             ? original_to_godot(scene_settings_.directional_light) : scene_settings_.directional_light;
-        server_->material_set_param(rid, "chrome_light_direction",
+        surface->set_shader_parameter("chrome_light_direction",
                                     godot::Vector3(direction.x, direction.y, direction.z));
-        server_->material_set_param(rid, "chrome_ambient", scene_settings_.ambient_light);
-        server_->material_set_param(rid, "chrome_fog_color",
+        surface->set_shader_parameter("chrome_ambient", scene_settings_.ambient_light);
+        surface->set_shader_parameter("chrome_fog_color",
             godot::Vector3(scene_settings_.fog_color.x, scene_settings_.fog_color.y,
                            scene_settings_.fog_color.z));
     }
-    server_->material_set_param(
-        rid, "tint",
+    surface->set_shader_parameter(
+        "tint",
         godot::Color(settings.color[0], settings.color[1], settings.color[2], settings.color[3]));
     if (settings.fog) {
-        server_->material_set_param(rid, "original_fog_color",
+        surface->set_shader_parameter("original_fog_color",
                                     godot::Color(scene_settings_.fog_color.x,
                                                  scene_settings_.fog_color.y,
                                                  scene_settings_.fog_color.z));
-        server_->material_set_param(rid, "original_fog_start", scene_settings_.far_distance * .7f);
-        server_->material_set_param(rid, "original_fog_end", scene_settings_.far_distance);
+        surface->set_shader_parameter("original_fog_start", scene_settings_.far_distance * .7f);
+        surface->set_shader_parameter("original_fog_end", scene_settings_.far_distance);
     }
     const auto id = next_handle_++;
-    materials_.emplace(id, rid);
+    materials_.emplace(id, surface);
+    surface_settings_[id] = settings;
     if (settings.chrome_map.value)
         chrome_materials_.insert(id);
     if (settings.billboard_y)
         billboard_materials_.insert(id);
     material_textures_.emplace(id, world);
-    material_shaders_.emplace(id, shader);
     material_shader_sources_.emplace(id, source_code);
     return {id};
 }
@@ -974,24 +1193,32 @@ godot::Dictionary ServerRenderer::create_chrome_fixture(float aspect) {
 void ServerRenderer::configure_scene(const SceneSettings& settings) {
     scene_settings_ = settings;
     if (!environment_.is_valid()) {
-        environment_ = server_->environment_create();
-        light_ = server_->directional_light_create();
-        light_instance_ = server_->instance_create2(light_, scenario_);
-        server_->scenario_set_environment(scenario_, environment_);
+        environment_.instantiate();
+        bridge_.create_node<godot::WorldEnvironment>("Environment")->set_environment(environment_);
+        light_ = bridge_.create_node<godot::DirectionalLight3D>("Sun");
     }
     const godot::Color fog(settings.fog_color.x, settings.fog_color.y, settings.fog_color.z);
-    server_->environment_set_background(environment_, sky_.is_valid()
-                                                          ? godot::RenderingServer::ENV_BG_SKY
-                                                          : godot::RenderingServer::ENV_BG_COLOR);
-    server_->environment_set_bg_color(environment_, fog);
-    server_->environment_set_ambient_light(
-        environment_,
-        godot::Color(settings.ambient_light, settings.ambient_light, settings.ambient_light),
-        godot::RenderingServer::ENV_AMBIENT_SOURCE_COLOR);
-    server_->environment_set_fog(environment_, true, fog, 1.0f, 0.0f, 0.0f, 0, 0, 0, 0,
-                                 godot::RenderingServer::ENV_FOG_MODE_DEPTH);
-    server_->environment_set_fog_depth(environment_, 1.0f, settings.far_distance * 0.7f,
-                                       settings.far_distance);
+    environment_->set_background(sky_.is_valid() ? godot::Environment::BG_SKY : godot::Environment::BG_COLOR);
+    environment_->set_bg_color(fog);
+    if (classic_active()) {
+        configure_enhanced_lighting(settings.far_distance, configure_atmosphere_);
+        configure_atmosphere_ = false;
+        if (sky_material_.is_valid()) {
+            const auto scale = original_sky_transform({}, settings.far_distance);
+            sky_material_->set_shader_parameter("original_scale",
+                godot::Vector3(scale.basis[0].x, scale.basis[1].y, scale.basis[2].z));
+            sky_material_->set_shader_parameter("camera_height", settings.camera_height);
+        }
+        return;
+    }
+    environment_->set_ambient_source(godot::Environment::AMBIENT_SOURCE_COLOR);
+    environment_->set_ambient_light_color({settings.ambient_light, settings.ambient_light, settings.ambient_light});
+    environment_->set_fog_enabled(true);
+    environment_->set_fog_mode(godot::Environment::FOG_MODE_DEPTH);
+    environment_->set_fog_light_color(fog);
+    environment_->set_fog_sky_affect(0);
+    environment_->set_fog_depth_begin(settings.far_distance * .7f);
+    environment_->set_fog_depth_end(settings.far_distance);
     // Native depth fog is radial smoothstep; the original vertex-linear path is
     // supplied through Godot's FOG output instead. Keep sky/particle overrides.
     const auto update_material = [&](std::uint64_t id, godot::RID material) {
@@ -1009,9 +1236,9 @@ void ServerRenderer::configure_scene(const SceneSettings& settings) {
         }
     };
     for (const auto& [id, material] : materials_)
-        update_material(id, material);
+        update_material(id, material->get_rid());
     for (const auto& [id, color] : instance_color_materials_)
-        update_material(color.source, color.material);
+        update_material(color.source, color.material->get_rid());
     auto direction = original_coordinates_ ? original_to_godot(settings.directional_light)
                                            : settings.directional_light;
     godot::Transform3D light_transform;
@@ -1020,15 +1247,15 @@ void ServerRenderer::configure_scene(const SceneSettings& settings) {
     light_transform.basis.set_column(0, right);
     light_transform.basis.set_column(1, backward.cross(right).normalized());
     light_transform.basis.set_column(2, backward.normalized());
-    server_->instance_set_transform(light_instance_, light_transform);
-    server_->light_set_color(light_, godot::Color(1, 1, 1));
-    server_->light_set_param(light_, godot::RenderingServer::LIGHT_PARAM_ENERGY, 1.0f);
+    light_->set_transform(light_transform);
+    light_->set_color(godot::Color(1, 1, 1));
+    light_->set_param(godot::Light3D::PARAM_ENERGY, 1.0f);
     if (sky_material_.is_valid()) {
         const auto scale = original_sky_transform({}, settings.far_distance);
         server_->material_set_param(
-            sky_material_, "original_scale",
+            sky_material_->get_rid(), "original_scale",
             godot::Vector3(scale.basis[0].x, scale.basis[1].y, scale.basis[2].z));
-        server_->material_set_param(sky_material_, "camera_height", settings.camera_height);
+        server_->material_set_param(sky_material_->get_rid(), "camera_height", settings.camera_height);
     }
 }
 MeshHandle ServerRenderer::upload_surface(std::span<const Vec3> positions,
@@ -1042,6 +1269,25 @@ MeshHandle ServerRenderer::upload_surface(std::span<const Vec3> positions,
                                           std::span<const std::uint32_t> indices,
                                           MaterialHandle material, std::span<const Vec3> normals,
                                           std::span<const std::array<float, 4>> colors) {
+    return write_dynamic_surface({}, positions, uv, indices, material, normals, colors);
+}
+MeshHandle ServerRenderer::reserve_dynamic_mesh() {
+    godot::Ref<godot::ArrayMesh> mesh;
+    mesh.instantiate();
+    const auto id = next_handle_++;
+    meshes_.emplace(id, mesh);
+    trace_resource(FrameResource::mesh);
+    return {id};
+}
+MeshHandle ServerRenderer::write_dynamic_surface(MeshHandle existing,
+    std::span<const Vec3> positions, std::span<const std::array<float, 2>> uv,
+    std::span<const std::uint32_t> indices, MaterialHandle material,
+    std::span<const Vec3> normals, std::span<const std::array<float, 4>> colors) {
+    if (existing.value && !meshes_.contains(existing.value))
+        return {};
+    if ((!normals.empty() && normals.size() != positions.size()) ||
+        (!colors.empty() && colors.size() != positions.size()))
+        return {};
     const auto found = materials_.find(material.value);
     if (found == materials_.end() || positions.size() != uv.size() || positions.empty() ||
         indices.empty() || indices.size() % 3)
@@ -1084,6 +1330,17 @@ MeshHandle ServerRenderer::upload_surface(std::span<const Vec3> positions,
     arrays.resize(godot::RenderingServer::ARRAY_MAX);
     arrays[godot::RenderingServer::ARRAY_VERTEX] = vertices;
     arrays[godot::RenderingServer::ARRAY_TEX_UV] = coordinates;
+    if (vertex_normals.is_empty() && !enhanced_track_.empty()) {
+        vertex_normals.resize(vertices.size());
+        for (size_t i = 0; i < indices.size(); i += 3) {
+            const auto a = indices[i], b = indices[i + 1], c = indices[i + 2];
+            const auto normal = (vertices[c] - vertices[a]).cross(vertices[b] - vertices[a]);
+            for (auto index : {a, b, c})
+                vertex_normals.set(index, vertex_normals[index] + normal);
+        }
+        for (int64_t i = 0; i < vertex_normals.size(); ++i)
+            vertex_normals.set(i, vertex_normals[i].normalized());
+    }
     if (!vertex_normals.is_empty())
         arrays[godot::RenderingServer::ARRAY_NORMAL] = vertex_normals;
     if (!vertex_colors.is_empty())
@@ -1095,11 +1352,17 @@ MeshHandle ServerRenderer::upload_surface(std::span<const Vec3> positions,
         format = static_cast<std::uint64_t>(godot::RenderingServer::ARRAY_CUSTOM_RGB_FLOAT)
                  << godot::RenderingServer::ARRAY_FORMAT_CUSTOM0_SHIFT;
     }
-    trace_resource(FrameResource::mesh);
-    const auto rid = server_->mesh_create();
-    server_->mesh_add_surface_from_arrays(rid, godot::RenderingServer::PRIMITIVE_TRIANGLES, arrays,
+    godot::Ref<godot::ArrayMesh> geometry;
+    if (existing.value) {
+        geometry = meshes_.at(existing.value);
+        geometry->clear_surfaces();
+    } else {
+        trace_resource(FrameResource::mesh);
+        geometry.instantiate();
+    }
+    geometry->add_surface_from_arrays(godot::Mesh::PRIMITIVE_TRIANGLES, arrays,
                                           {}, {}, format);
-    server_->mesh_surface_set_material(rid, 0, found->second);
+    geometry->surface_set_material(0, found->second);
     if (billboard_materials_.contains(material.value)) {
         float radius = 0, minimum_y = positions.front().y, maximum_y = minimum_y;
         for (const auto p : positions) {
@@ -1108,25 +1371,24 @@ MeshHandle ServerRenderer::upload_surface(std::span<const Vec3> positions,
             maximum_y = std::max(maximum_y, p.y);
         }
         // The GPU rotates the mesh outside its serialized flat-plane bounds.
-        server_->mesh_set_custom_aabb(
-            rid, godot::AABB({-radius, minimum_y, -radius},
+        geometry->set_custom_aabb(
+            godot::AABB({-radius, minimum_y, -radius},
                              {radius * 2, std::max(maximum_y - minimum_y, .001f), radius * 2}));
     }
-    const auto id = next_handle_++;
-    meshes_.emplace(id, rid);
-    mesh_materials_.emplace(id, material.value);
-    return {id};
+    if (!existing.value) {
+        existing = {next_handle_++};
+        meshes_.emplace(existing.value, geometry);
+    }
+    mesh_materials_[existing.value] = material.value;
+    return existing;
 }
 void ServerRenderer::clear_sky() {
     if (environment_.is_valid()) {
-        server_->environment_set_sky(environment_, {});
-        server_->environment_set_background(environment_, godot::RenderingServer::ENV_BG_COLOR);
+        environment_->set_sky({});
+        environment_->set_background(godot::Environment::BG_COLOR);
     }
-    for (auto* rid : {&sky_, &sky_material_, &sky_shader_}) {
-        if (rid->is_valid())
-            server_->free_rid(*rid);
-        *rid = {};
-    }
+    sky_.unref();
+    sky_material_.unref();
 }
 Result ServerRenderer::configure_sky(std::span<const Vec3> positions,
                                      std::span<const std::array<float, 2>> uv,
@@ -1141,7 +1403,8 @@ Result ServerRenderer::configure_sky(std::span<const Vec3> positions,
     code << std::setprecision(std::numeric_limits<float>::max_digits10);
     code << "shader_type sky; uniform sampler2D "
             "original_texture:source_color,filter_linear,repeat_enable; uniform vec3 "
-            "original_scale; uniform float camera_height;";
+            "original_scale; uniform float camera_height; uniform bool hemisphere; uniform vec3 sky_tint : source_color; "
+            "uniform vec3 haze_tint : source_color; uniform float scatter; uniform float disk_energy;";
     code << "vec3 hit_triangle(vec3 d,vec3 a,vec3 b,vec3 c){vec3 "
             "sc=original_scale;a=a*sc-vec3(0,camera_height,0);b=b*sc-vec3(0,camera_height,0);c=c*"
             "sc-vec3(0,camera_height,0);vec3 e=b-a;vec3 f=c-a;vec3 p=cross(d,f);float "
@@ -1176,22 +1439,32 @@ Result ServerRenderer::configure_sky(std::span<const Vec3> positions,
     code << "vec2 "
             "texel=1.0/"
             "vec2(textureSize(original_texture,0));COLOR=texture(original_texture,vec2(tc.x,clamp("
-            "tc.y,.5*texel.y,1.0-.5*texel.y))).rgb;}";
-    sky_shader_ = server_->shader_create();
-    sky_material_ = server_->material_create();
-    sky_ = server_->sky_create();
-    server_->shader_set_code(sky_shader_, godot::String(code.str().c_str()));
-    server_->material_set_shader(sky_material_, sky_shader_);
-    server_->material_set_param(sky_material_, "original_texture", texture->second);
+            "tc.y,.5*texel.y,1.0-.5*texel.y))).rgb;";
+    code << "if(AT_CUBEMAP_PASS && hemisphere){vec3 hemi=mix(haze_tint*0.32,sky_tint,"
+            "smoothstep(-0.65,0.85,EYEDIR.y));COLOR=mix(hemi,COLOR,0.55*smoothstep(-0.2,0.4,EYEDIR.y));}"
+            "float altitude=clamp(EYEDIR.y,0.0,1.0);"
+            "float path_length=1.0/(0.18+altitude);"
+            "float extinction=1.0-exp(-scatter*path_length);"
+            "vec3 air=mix(haze_tint,sky_tint,smoothstep(0.0,0.65,altitude));"
+            "float mu=LIGHT0_ENABLED?clamp(dot(EYEDIR,LIGHT0_DIRECTION),-1.0,1.0):0.0;"
+            "COLOR=mix(COLOR,air*(0.75+0.25*mu*mu),extinction);"
+            "if(LIGHT0_ENABLED && disk_energy>0.0){float angle=acos(mu);"
+            "float mie=0.028/pow(max(0.08,1.49-1.4*mu),1.5);"
+            "COLOR+=LIGHT0_COLOR*disk_energy*(2.5*(1.0-smoothstep(.006,.011,angle))+scatter*mie);}";
+    code << "}";
+    sky_.instantiate();
+    sky_material_ = shader_material(godot::String(code.str().c_str()));
+    sky_material_->set_shader_parameter("original_texture", texture->second);
     const auto scale = original_sky_transform({}, scene_settings_.far_distance);
     server_->material_set_param(
-        sky_material_, "original_scale",
+        sky_material_->get_rid(), "original_scale",
         godot::Vector3(scale.basis[0].x, scale.basis[1].y, scale.basis[2].z));
-    server_->material_set_param(sky_material_, "camera_height", scene_settings_.camera_height);
-    server_->sky_set_material(sky_, sky_material_);
-    server_->sky_set_mode(sky_, godot::RenderingServer::SKY_MODE_REALTIME);
-    server_->environment_set_sky(environment_, sky_);
-    server_->environment_set_background(environment_, godot::RenderingServer::ENV_BG_SKY);
+    server_->material_set_param(sky_material_->get_rid(), "camera_height", scene_settings_.camera_height);
+    update_classic_sky();
+    sky_->set_material(sky_material_);
+    sky_->set_process_mode(godot::Sky::PROCESS_MODE_INCREMENTAL);
+    environment_->set_sky(sky_);
+    environment_->set_background(godot::Environment::BG_SKY);
     return Result::ok;
 }
 void ServerRenderer::prewarm_particles(std::uint32_t capacity, MaterialHandle material, bool tire,
@@ -1199,19 +1472,34 @@ void ServerRenderer::prewarm_particles(std::uint32_t capacity, MaterialHandle ma
     if (!capacity)
         return;
     const auto key = std::tuple{capacity, material.value, tire, lower_atlas};
-    if (particle_warmups_.contains(key))
-        return;
-    const auto handle = create_particles(capacity, material, tire, lower_atlas);
+    const auto handle = allocate_particles(capacity, material, tire, lower_atlas);
     if (!handle.value)
         throw std::runtime_error("Particle preparation failed");
     auto& system = particle_systems_.at(handle.value);
-    server_->instance_set_visible(system.instance, false);
-    server_->particles_set_emitting(system.particles, false);
-    particle_warmups_.emplace(key, handle);
+    system.node->set_visible(false);
+    system.node->set_emitting(false);
+    system.reserved = true;
+    particle_warmups_[key].push_back(handle);
 }
 ParticleSystemHandle ServerRenderer::create_particles(std::uint32_t capacity,
                                                       MaterialHandle material, bool tire,
                                                       bool lower_atlas) {
+    const auto found = particle_warmups_.find({capacity, material.value, tire, lower_atlas});
+    if (found == particle_warmups_.end())
+        return allocate_particles(capacity, material, tire, lower_atlas);
+    const auto handle = found->second.back();
+    found->second.pop_back();
+    if (found->second.empty())
+        particle_warmups_.erase(found);
+    auto& system = particle_systems_.at(handle.value);
+    system.reserved = false;
+    system.node->set_visible(particles_visible_);
+    system.node->set_emitting(true);
+    return handle;
+}
+ParticleSystemHandle ServerRenderer::allocate_particles(std::uint32_t capacity,
+                                                        MaterialHandle material, bool tire,
+                                                        bool lower_atlas) {
     const auto texture = material_textures_.find(material.value);
     if (!capacity || capacity > 1024 || texture == material_textures_.end())
         return {};
@@ -1219,19 +1507,17 @@ ParticleSystemHandle ServerRenderer::create_particles(std::uint32_t capacity,
     trace_resource(FrameResource::particles,
                    "particles:" + std::to_string(capacity) + (tire ? ":mix" : ":add"));
     system.capacity = capacity;
-    system.particles = server_->particles_create();
-    system.instance = server_->instance_create2(system.particles, scenario_);
-    system.mesh = server_->mesh_create();
+    system.node = bridge_.create_node<godot::GPUParticles3D>("Particles_" + godot::String::num_uint64(next_handle_));
+    system.particles = system.node->get_base();
+    system.geometry.instantiate();
     auto [process_entry, new_process] = particle_process_shaders_.try_emplace(capacity);
     if (new_process)
-        process_entry->second = server_->shader_create();
-    system.process_shader = process_entry->second;
-    system.process_material = server_->material_create();
+        process_entry->second.instantiate();
+    system.process_material.instantiate();
     auto [draw_entry, new_draw] = particle_draw_shaders_.try_emplace(std::pair{capacity, tire});
     if (new_draw)
-        draw_entry->second = server_->shader_create();
-    system.draw_shader = draw_entry->second;
-    system.draw_material = server_->material_create();
+        draw_entry->second.instantiate();
+    system.draw_material.instantiate();
     const auto count = std::to_string(capacity);
     const std::string process =
         "shader_type particles; render_mode disable_velocity; uniform vec4 slot_position[" + count +
@@ -1240,8 +1526,8 @@ ParticleSystemHandle ServerRenderer::create_particles(std::uint32_t capacity,
         "i=int(INDEX);TRANSFORM=mat4(1.0);TRANSFORM[3]=vec4(slot_position[i].xyz,1.0);COLOR=slot_"
         "color[i];CUSTOM=slot_data[i];ACTIVE=true;}";
     if (new_process)
-        server_->shader_set_code(system.process_shader, godot::String(process.c_str()));
-    server_->material_set_shader(system.process_material, system.process_shader);
+        process_entry->second->set_code(godot::String(process.c_str()));
+    system.process_material->set_shader(process_entry->second);
     auto draw = shaders::shader_variant(shaders::original_particle,
                                         std::string("#define RW_CUSTOM_GEOMETRY\n") +
                                             (tire ? "#define RW_TIRE\n" : ""));
@@ -1249,11 +1535,11 @@ ParticleSystemHandle ServerRenderer::create_particles(std::uint32_t capacity,
     draw.insert(vertex_entry, "uniform vec4 slot_triangle_ab[" + count +
                                   "]; uniform vec4 slot_triangle_c[" + count + "];\n");
     if (new_draw)
-        server_->shader_set_code(system.draw_shader, godot::String(draw.c_str()));
-    server_->material_set_shader(system.draw_material, system.draw_shader);
-    server_->material_set_param(system.draw_material, "original_texture", texture->second);
+        draw_entry->second->set_code(godot::String(draw.c_str()));
+    system.draw_material->set_shader(draw_entry->second);
+    system.draw_material->set_shader_parameter("original_texture", texture->second);
     if (tire || lower_atlas)
-        server_->material_set_param(system.draw_material, "atlas_v", godot::Vector2(.609f, 1.0f));
+        server_->material_set_param(system.draw_material->get_rid(), "atlas_v", godot::Vector2(.609f, 1.0f));
     godot::PackedVector3Array vertices;
     vertices.push_back({-.25f, -.75f, 0});
     vertices.push_back({-.25f, .25f, 0});
@@ -1266,22 +1552,23 @@ ParticleSystemHandle ServerRenderer::create_particles(std::uint32_t capacity,
     arrays.resize(godot::RenderingServer::ARRAY_MAX);
     arrays[godot::RenderingServer::ARRAY_VERTEX] = vertices;
     arrays[godot::RenderingServer::ARRAY_TEX_UV] = uv;
-    server_->mesh_add_surface_from_arrays(system.mesh, godot::RenderingServer::PRIMITIVE_TRIANGLES,
+    system.geometry->add_surface_from_arrays(godot::Mesh::PRIMITIVE_TRIANGLES,
                                           arrays);
-    server_->mesh_surface_set_material(system.mesh, 0, system.draw_material);
-    server_->particles_set_amount(system.particles, static_cast<int>(capacity));
-    server_->particles_set_lifetime(system.particles, 86400.0);
-    server_->particles_set_explosiveness_ratio(system.particles, 1.0f);
-    server_->particles_set_use_local_coordinates(system.particles, false);
-    server_->particles_set_fixed_fps(system.particles, 0);
-    server_->particles_set_draw_order(system.particles,
-                                      godot::RenderingServer::PARTICLES_DRAW_ORDER_VIEW_DEPTH);
-    server_->particles_set_process_material(system.particles, system.process_material);
-    server_->particles_set_draw_passes(system.particles, 1);
-    server_->particles_set_draw_pass_mesh(system.particles, 0, system.mesh);
-    server_->particles_set_custom_aabb(
-        system.particles, godot::AABB({-10000, -10000, -10000}, {20000, 20000, 20000}));
-    server_->particles_set_emitting(system.particles, true);
+    system.geometry->surface_set_material(0, system.draw_material);
+    system.node->set_visible(particles_visible_);
+    system.node->set_speed_scale(particles_paused_ ? 0 : 1);
+    system.node->set_amount(static_cast<int>(capacity));
+    system.node->set_lifetime(86400.0);
+    system.node->set_explosiveness_ratio(1.0f);
+    system.node->set_use_local_coordinates(false);
+    system.node->set_fixed_fps(0);
+    system.node->set_draw_order(godot::GPUParticles3D::DRAW_ORDER_VIEW_DEPTH);
+    system.node->set_process_material(system.process_material);
+    system.node->set_draw_passes(1);
+    system.node->set_draw_pass_mesh(0, system.geometry);
+    system.node->set_visibility_aabb(
+        godot::AABB({-10000, -10000, -10000}, {20000, 20000, 20000}));
+    system.node->set_emitting(true);
     const auto id = next_handle_++;
     particle_systems_.emplace(id, system);
     std::vector<ParticleDrawState> empty(capacity);
@@ -1298,15 +1585,43 @@ Result ServerRenderer::update_particles(ParticleSystemHandle handle,
                                     [](const auto& particle) { return particle.active; });
     // Retired pools stay allocated for reuse. Clear them once, then avoid packing
     // and uploading five uniform arrays on every subsequent simulation tick.
-    if (!active && !system.has_active_particles)
+    if (!active && !system.has_active_particles) {
+        count_presentation(PresentationMetric::particle_empty_skips);
         return Result::ok;
+    }
     system.has_active_particles = active;
-    godot::PackedVector4Array positions, colors, data, triangles_ab, triangles_c;
+    const bool custom = std::any_of(particles.begin(), particles.end(),
+                                    [](const auto& p) { return p.active && p.custom_triangle; });
+    count_presentation(PresentationMetric::particle_uploads);
+    count_presentation(PresentationMetric::particle_upload_bytes,
+                       particles.size() * (custom ? 80 : 48));
+    count_presentation(PresentationMetric::particle_triangle_bytes,
+                       custom ? particles.size() * 32 : 0);
+    count_presentation(PresentationMetric::particle_array_submissions, custom ? 5 : 3);
+    // Alternate buffers so the last material parameter reference can be released
+    // before the buffer is written again. Count any remaining engine-side COW.
+    auto& upload = system.uploads[system.next_upload];
+    system.next_upload ^= 1;
+    const auto writable = [&](godot::PackedVector4Array& array) {
+        if (array.size() != static_cast<int64_t>(particles.size()))
+            array.resize(static_cast<int64_t>(particles.size()));
+        const auto* previous = array.ptr();
+        auto* values = array.ptrw();
+        if (values != previous)
+            count_presentation(PresentationMetric::packed_buffer_detaches);
+        return values;
+    };
+    auto* positions = writable(upload.positions);
+    auto* colors = writable(upload.colors);
+    auto* data = writable(upload.data);
+    auto* triangles_ab = custom ? writable(upload.triangles_ab) : nullptr;
+    auto* triangles_c = custom ? writable(upload.triangles_c) : nullptr;
     godot::AABB bounds;
     bool has_bounds = false;
-    for (const auto& p : particles) {
+    for (std::size_t i = 0; i < particles.size(); ++i) {
+        const auto& p = particles[i];
         const auto position = original_coordinates_ ? original_to_godot(p.position) : p.position;
-        positions.push_back({position.x, position.y, position.z, 1});
+        positions[i] = {position.x, position.y, position.z, 1};
         if (p.active) {
             float radius = p.size;
             if (p.custom_triangle)
@@ -1319,64 +1634,64 @@ Result ServerRenderer::update_particles(ParticleSystemHandle handle,
             has_bounds = true;
         }
         const auto color = p.color_argb;
-        colors.push_back({((color >> 16) & 255) / 255.0f, ((color >> 8) & 255) / 255.0f,
-                          (color & 255) / 255.0f,
-                          p.active ? ((color >> 24) & 255) / 255.0f : 0.0f});
-        data.push_back({p.active ? p.size : 0.0f, static_cast<float>(p.atlas_frame),
-                        static_cast<float>(data.size()), p.custom_triangle ? 1.0f : 0.0f});
-        triangles_ab.push_back(
-            {p.triangle[0].x, p.triangle[0].y, p.triangle[1].x, p.triangle[1].y});
-        triangles_c.push_back({p.triangle[2].x, p.triangle[2].y, 0, 0});
+        colors[i] = {((color >> 16) & 255) / 255.0f, ((color >> 8) & 255) / 255.0f,
+                     (color & 255) / 255.0f, p.active ? ((color >> 24) & 255) / 255.0f : 0.0f};
+        data[i] = {p.active ? p.size : 0.0f, static_cast<float>(p.atlas_frame),
+                   static_cast<float>(i), p.custom_triangle ? 1.0f : 0.0f};
+        if (custom) {
+            triangles_ab[i] = {p.triangle[0].x, p.triangle[0].y, p.triangle[1].x, p.triangle[1].y};
+            triangles_c[i] = {p.triangle[2].x, p.triangle[2].y, 0, 0};
+        }
     }
-    server_->particles_set_custom_aabb(
-        system.particles, has_bounds ? bounds : godot::AABB({0, 0, 0}, {.001f, .001f, .001f}));
-    server_->material_set_param(system.process_material, "slot_position", positions);
-    server_->material_set_param(system.process_material, "slot_color", colors);
-    server_->material_set_param(system.process_material, "slot_data", data);
-    server_->material_set_param(system.draw_material, "slot_triangle_ab", triangles_ab);
-    server_->material_set_param(system.draw_material, "slot_triangle_c", triangles_c);
+    system.node->set_visibility_aabb(
+        has_bounds ? bounds : godot::AABB({0, 0, 0}, {.001f, .001f, .001f}));
+    server_->material_set_param(system.process_material->get_rid(), "slot_position", upload.positions);
+    server_->material_set_param(system.process_material->get_rid(), "slot_color", upload.colors);
+    server_->material_set_param(system.process_material->get_rid(), "slot_data", upload.data);
+    if (custom) {
+        server_->material_set_param(system.draw_material->get_rid(), "slot_triangle_ab", upload.triangles_ab);
+        server_->material_set_param(system.draw_material->get_rid(), "slot_triangle_c", upload.triangles_c);
+    }
     server_->particles_request_process(system.particles);
     return Result::ok;
 }
 void ServerRenderer::set_particles_visible(bool visible) {
+    particles_visible_ = visible;
     for (const auto& [id, system] : particle_systems_)
-        server_->instance_set_visible(system.instance, visible);
+        system.node->set_visible(visible && !system.reserved);
 }
 void ServerRenderer::destroy_particles(ParticleSystemHandle handle) {
     const auto found = particle_systems_.find(handle.value);
     if (found == particle_systems_.end())
         return;
     const auto& p = found->second;
-    for (auto rid : {p.instance, p.particles, p.mesh, p.process_material, p.draw_material})
-        server_->free_rid(rid);
+    memdelete(p.node);
     particle_systems_.erase(found);
 }
 void ServerRenderer::destroy_material(MaterialHandle material) {
+    for (auto it = particle_warmups_.begin(); it != particle_warmups_.end();) {
+        if (std::get<1>(it->first) != material.value) {
+            ++it;
+            continue;
+        }
+        for (const auto handle : it->second)
+            destroy_particles(handle);
+        it = particle_warmups_.erase(it);
+    }
     material_shader_sources_.erase(material.value);
     const auto found = materials_.find(material.value);
     if (found != materials_.end()) {
-        server_->free_rid(found->second);
         materials_.erase(found);
+        surface_settings_.erase(material.value);
         material_textures_.erase(material.value);
         billboard_materials_.erase(material.value);
         chrome_materials_.erase(material.value);
     }
-    const auto shader = material_shaders_.find(material.value);
-    if (shader != material_shaders_.end()) {
-        server_->free_rid(shader->second);
-        material_shaders_.erase(shader);
-    }
+
 }
 void ServerRenderer::destroy_texture(TextureHandle texture) {
     texture_sources_.erase(texture.value);
-    if (const auto world = world_textures_.find(texture.value); world != world_textures_.end()) {
-        server_->free_rid(world->second);
-        world_textures_.erase(world);
-    }
-    const auto found = textures_.find(texture.value);
-    if (found != textures_.end()) {
-        server_->free_rid(found->second);
-        textures_.erase(found);
-    }
+    world_textures_.erase(texture.value);
+    textures_.erase(texture.value);
 }
 } // namespace roadwars

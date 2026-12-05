@@ -2,13 +2,15 @@
 #include "game_src/extensions/debug_overlay.hpp"
 #include <cmath>
 #include <imgui.h>
+#include <imgui_internal.h>
 #include <iostream>
 #include <stdexcept>
+#include <source_location>
 #include <thread>
 using namespace roadwars::extensions;
-void require(bool value) {
+void require(bool value, const std::source_location location = std::source_location::current()) {
     if (!value)
-        throw std::runtime_error("Debug overlay contract failed");
+        throw std::runtime_error("Debug overlay contract failed at line " + std::to_string(location.line()));
 }
 int main() {
     FrameTiming timing;
@@ -110,6 +112,12 @@ int main() {
         ui.set_race_debug(race);
         ui.frame(960, 540, 1.0f / 60, 1, 3, true);
         require(ui.has_race_debug() && ui.race_debug_line_count() == 0);
+        require(ImGui::FindWindowByName("Race Debug")->Collapsed &&
+                !ImGui::FindWindowByName("Render profile")->Collapsed);
+        ImGui::SetWindowCollapsed("Race Debug", false);
+        ui.frame(960, 540, 1.0f / 60, 1, 3, true);
+        require(!ImGui::FindWindowByName("Race Debug")->Collapsed);
+
         for (int index = 0; index < 4; ++index) {
             const auto checkbox = ui.race_checkbox_position(index);
             require(checkbox[0] > 0 && checkbox[1] > 0 && ui.hit_test(checkbox[0], checkbox[1]));
@@ -123,6 +131,11 @@ int main() {
         require(ui.race_options().show_ai_states && ui.race_options().show_route &&
                 ui.race_options().show_checkpoints && ui.race_options().show_collision_shapes);
         require(ui.race_debug_line_count() == 4);
+        require(ImGui::FindWindowByName("AI States")->Collapsed);
+        ImGui::SetWindowCollapsed("AI States", false);
+        ui.frame(960, 540, 1.0f / 60, 1, 3, true);
+        require(!ImGui::FindWindowByName("AI States")->Collapsed);
+
         ui.race_options().selected_ai = 0;
         ui.frame(960, 540, 1.0f / 60, 1, 3, false);
         require(ui.race_debug_line_count() == 3);

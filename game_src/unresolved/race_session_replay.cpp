@@ -123,7 +123,8 @@ ReplayTarget RaceSession::replay_target(std::size_t i) {
                 std::sqrt(pose.velocity.x * pose.velocity.x + pose.velocity.y * pose.velocity.y +
                           pose.velocity.z * pose.velocity.z);
             car.refresh_after_pair_collision();
-            racers_[i].progress.current_node = pose.route_node;
+            if (pose.update_route)
+                racers_[i].progress.current_node = pose.route_node;
             replay_wheel_spins_[i].fill(pose.wheel_spin);
             replay_nitrous_flags_[i] = pose.nitrous;
             return Result::ok;

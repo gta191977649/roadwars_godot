@@ -8,6 +8,8 @@
 #include "game_src/unresolved/race_frontend.hpp"
 #include "game_src/unresolved/race_replay.hpp"
 #include "game_src/unresolved/race_start.hpp"
+#include "game_src/unresolved/garage_session.hpp"
+#include "game_src/unresolved/season_rules.hpp"
 #include "game_src/unresolved/scene_electron_traps.hpp"
 #include "game_src/unresolved/scene_turret_combat.hpp"
 #include "game_src/unresolved/scene_weather.hpp"
@@ -27,6 +29,11 @@ struct RaceOptions {
     bool attract_demo{};
     int diagnostic_weapon_lock_seconds{
         20}; // Fresh native Single Race default; diagnostic override accepts0 or20.
+    // Original season grid order; runtime storage still keeps the local player last.
+    std::optional<std::array<GarageVehicleState, 6>> season_grid;
+    std::size_t season_player_slot{5};
+    bool reverse{};
+    std::shared_ptr<const SeasonFactoryState> season_factories;
 };
 enum class RacePhase { countdown, racing, finished };
 enum class RaceEndReason { none, completed, eliminated };
@@ -68,6 +75,18 @@ class RaceSession {
     int randomize_attract_camera();
     bool attract_look_back() const { return attract_look_back_; }
     Result restart(std::string& error);
+    // Modern diagnostic controls; never part of recovered gameplay defaults.
+    Result debug_fix_car(std::size_t participant);
+    void debug_set_insensible(std::size_t participant, bool enabled) {
+        if (participant < racers_.size()) {
+            if (debug_insensible_.size() != racers_.size())
+                debug_insensible_.assign(racers_.size(), false);
+            debug_insensible_[participant] = enabled;
+        }
+    }
+    bool debug_insensible(std::size_t participant) const {
+        return participant < debug_insensible_.size() && debug_insensible_[participant];
+    }
     std::span<const RaceParticipant> racers() const { return racers_; }
     const RaceRoute& route() const { return route_; }
     const CameraFrame& camera_for(int ai) const {
@@ -75,6 +94,13 @@ class RaceSession {
                                                                         : start_.camera();
     }
     const RaceOptions& options() const { return options_; }
+    std::size_t season_grid_slot(std::size_t participant) const {
+        if (!options_.season_grid)
+            return participant;
+        if (participant == player_index())
+            return options_.season_player_slot;
+        return participant < options_.season_player_slot ? participant : participant + 1;
+    }
     float special_effects_scalar() const { return special_effects_scalar_; }
     std::size_t player_index() const { return racers_.empty() ? 0 : racers_.size() - 1; }
     RacePhase phase() const { return phase_; }
@@ -178,6 +204,7 @@ class RaceSession {
     }
 
   private:
+    std::vector<bool> debug_insensible_;
     TrackSpawn rescue(std::size_t) const;
     std::uint32_t random();
     void update_ranking();

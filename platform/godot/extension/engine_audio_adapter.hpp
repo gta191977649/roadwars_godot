@@ -12,6 +12,10 @@ class EngineAudioAdapter {
   public:
     EngineAudioAdapter(godot::Node& owner, const WavePcm& sample, bool loop = true,
                        std::string_view voice_name = "OriginalEngineVoice", bool spatial = false);
+    EngineAudioAdapter(godot::Node& owner, std::string_view name, bool spatial);
+    static godot::Ref<godot::AudioStreamWAV> prepare_stream(const WavePcm& sample, bool loop,
+                                                            std::uint32_t extra_repeats = 0);
+    void set_stream(const godot::Ref<godot::AudioStreamWAV>& stream);
     ~EngineAudioAdapter();
     EngineAudioAdapter(const EngineAudioAdapter&) = delete;
     EngineAudioAdapter& operator=(const EngineAudioAdapter&) = delete;

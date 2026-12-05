@@ -1,4 +1,5 @@
 #pragma once
+#include "game_src/core/presentation_metrics.hpp"
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -22,6 +23,7 @@ struct FrameTraceRecord {
     std::array<std::uint64_t, static_cast<std::size_t>(FrameResource::count)> resources{};
     std::array<std::int64_t, 5> pipelines{};
     double render_cpu_ms{}, render_gpu_ms{};
+    PresentationCounters presentation{};
     std::string events;
 };
 inline thread_local FrameTraceRecord* active_frame_trace{};
@@ -81,17 +83,21 @@ class FrameTraceScope {
         trace_.last_start = record.start_usec;
         previous_ = active_frame_trace;
         active_frame_trace = &record;
+        previous_presentation_ = active_presentation_counters;
+        active_presentation_counters = &record.presentation;
     }
     ~FrameTraceScope() {
         if (!trace_.enabled())
             return;
         record.total_usec = godot::Time::get_singleton()->get_ticks_usec() - record.start_usec;
         active_frame_trace = previous_;
+        active_presentation_counters = previous_presentation_;
         trace_.append(std::move(record));
     }
     FrameTraceRecord record;
   private:
     FrameTrace& trace_;
     FrameTraceRecord* previous_{};
+    PresentationCounters* previous_presentation_{};
 };
 } // namespace roadwars

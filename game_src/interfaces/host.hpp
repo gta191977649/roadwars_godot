@@ -40,6 +40,8 @@ struct MaterialSettings {
     bool unshaded{}, depth_write{true}, depth_test{true}, fog{true}, opaque_alpha_only{};
     bool billboard_y{};
     TextureHandle chrome_map;
+    std::string texture_name;
+    bool vehicle_paint{};
 };
 // Explicit host adaptation, separate from the original configuration/resource names.
 struct ChromeMappingOptions {
@@ -97,6 +99,8 @@ class Renderer {
     virtual Result draw_hud(std::span<const HudQuad>) { return Result::unavailable; }
     virtual MeshHandle upload_mesh(std::span<const Vec3> vertices,
                                    std::span<const std::uint32_t> indices) = 0;
+    virtual void begin_model(std::string_view) {}
+    virtual void end_model() {}
     virtual InstanceHandle create_instance(MeshHandle mesh) = 0;
     virtual Result update_instance(InstanceHandle instance, const Transform& transform) = 0;
     virtual void destroy_instance(InstanceHandle instance) = 0;
@@ -106,6 +110,7 @@ class Renderer {
     virtual void set_instance_static(InstanceHandle, bool) {}
     // Visual-only discontinuity: do not interpolate an instance across a teleport.
     virtual void reset_instance_interpolation(InstanceHandle) {}
+    virtual Result prewarm_instance_color(InstanceHandle) { return Result::ok; }
     virtual Result set_instance_vertex_color(InstanceHandle, std::uint32_t) {
         return Result::unavailable;
     }
@@ -136,6 +141,14 @@ class Renderer {
                                       std::span<const std::array<float, 4>>) {
         return {};
     }
+    // The caller owns this single-surface mesh exclusively. Backends may reuse its storage.
+    virtual MeshHandle reserve_dynamic_mesh() { return {}; }
+    virtual MeshHandle write_dynamic_surface(MeshHandle, std::span<const Vec3> positions,
+        std::span<const std::array<float, 2>> uv, std::span<const std::uint32_t> indices,
+        MaterialHandle material, std::span<const Vec3> normals,
+        std::span<const std::array<float, 4>> colors) {
+        return upload_surface(positions, uv, indices, material, normals, colors);
+    }
     virtual void destroy_material(MaterialHandle) {}
     virtual void destroy_texture(TextureHandle) {}
     // Alpha-mixed pools use the lower atlas; flame uses it with additive blending.
@@ -149,5 +162,17 @@ class Renderer {
         return Result::unavailable;
     }
     virtual void destroy_particles(ParticleSystemHandle) {}
+};
+// Model traversal can fail while decoding a child. Always restore the parent scope.
+class ModelScope {
+  public:
+    ModelScope(Renderer& renderer, std::string_view name) : renderer_(renderer) {
+        renderer_.begin_model(name);
+    }
+    ~ModelScope() { renderer_.end_model(); }
+    ModelScope(const ModelScope&) = delete;
+    ModelScope& operator=(const ModelScope&) = delete;
+  private:
+    Renderer& renderer_;
 };
 } // namespace roadwars

@@ -23,13 +23,13 @@ func toggle_chrome(host: Object) -> bool:
     if not require(host.preview_frontend_screen("graphics", 1.0, ""),
             "Cannot open graphics settings for chrome toggle"):
         return false
-    return require(host.frontend_test_select_option("page") and
+    return require(host.frontend_test_select_option("chrome_mapping") and
             host.frontend_test_step(0.0, "right") and
             host.frontend_test_step(0.0, "") and
-            host.frontend_test_select_option("chrome_mapping") and
-            host.frontend_test_step(0.0, "right") and
+            host.frontend_test_step(0.0, "back") and
             host.frontend_test_step(0.0, "") and
-            host.frontend_test_select_option("apply") and
+            host.frontend_test_step(0.0, "left") and
+            host.frontend_test_step(0.0, "") and
             host.frontend_test_step(0.0, "accept") and
             host.frontend_test_step(0.0, ""), "Chrome toggle/apply input failed")
 
@@ -39,7 +39,11 @@ func capture(name: String) -> bool:
     var image: Image = root.get_texture().get_image()
     if not require(image != null and not image.is_empty(), "Chrome garage capture is empty"):
         return false
-    var destination: String = "res://../../../build/" + name + ".png"
+    var directory := "res://../../../build"
+    for argument in OS.get_cmdline_user_args():
+        if argument.begins_with("--capture-dir="):
+            directory = argument.trim_prefix("--capture-dir=")
+    var destination: String = directory.path_join(name + ".png")
     return require(image.save_png(destination) == OK,
             "Cannot save chrome garage capture: " + destination)
 

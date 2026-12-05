@@ -18,6 +18,11 @@ Result validate_graphics_settings(const GraphicsSettings& s, const GraphicsCapab
     // Retain the serialized enum value only to migrate old preferences.
     if (s.backend == RenderingBackend::direct3d12)
         return Result::unavailable;
+    if (s.pipeline != GraphicsPipeline::original && s.pipeline != GraphicsPipeline::enhanced)
+        return Result::invalid_argument;
+    for (int level : {s.enhanced.shadows, s.enhanced.local_lights, s.enhanced.fog, s.enhanced.glow, s.enhanced.shafts})
+        if (level < 0 || level > 2)
+            return Result::invalid_argument;
     if (s.monitor < 0 || static_cast<std::size_t>(s.monitor) >= c.monitors.size() ||
         s.width < 1 || s.width > 32768 || s.height < 1 || s.height > 32768 ||
         s.fps_limit < 0 || s.fps_limit > 1000 || !in_range(s.render_scale, .5f, 1.f) ||

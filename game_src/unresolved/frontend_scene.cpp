@@ -352,6 +352,7 @@ void FrontendScene::upload(const MeshObject& object, const std::string& base, Ve
                            int vehicle, int turntable, int sky, int door) {
     if (!object.visible)
         return;
+    ModelScope model(renderer_, object.name);
     const auto position = add(parent, object.position);
     if (store_ && vehicle < 0) {
         if (object.name == "DoorTop")
@@ -407,6 +408,7 @@ void FrontendScene::upload(const MeshObject& object, const std::string& base, Ve
 void FrontendScene::upload_vehicle(std::string_view name, Vec3 anchor, int index,
                                    const RaceLoadout* loadout,
                                    const VehicleDamageVisualState* visual_state) {
+    ModelScope car(renderer_, name);
     MeshObject body, tire;
     std::string error;
     const auto path = "Cars/" + std::string(name);

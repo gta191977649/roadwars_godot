@@ -44,7 +44,12 @@ def main():
     parser.add_argument('--vehicle', default='Animal')
     parser.add_argument('--seed', type=int, default=1)
     parser.add_argument('--laps', type=int, choices=range(1, 11), default=3)
+    parser.add_argument('--fps-limit', type=int, help='Override the render cap for this process only')
+    parser.add_argument('--drive', action='store_true', help='Hold throttle during the live capture')
+    parser.add_argument('--project-dir', type=Path, default=ROOT / 'platform/godot/project')
     args = parser.parse_args()
+    if args.fps_limit is not None and args.fps_limit < 0:
+        parser.error('--fps-limit must be nonnegative')
     if not 0 < args.seconds <= 600 or not re.fullmatch(r'[a-zA-Z0-9_-]+', args.label):
         parser.error('Use 0 < seconds <= 600 and a simple alphanumeric label')
     if not 0 <= args.seed <= 0xffffffff:
@@ -53,13 +58,18 @@ def main():
     console = executable.with_name(executable.stem + '_console.exe')
     if console.is_file():
         executable = console
-    command = [str(executable), '--path', str(ROOT / 'platform/godot/project'),
+    command = [str(executable), '--path', str(args.project_dir.resolve()),
                '--script', 'res://frame_profile_capture.gd', '--', '--frame-trace', '--race',
                '--race-track=' + resolve_track(args.track),
                '--race-vehicle=' + resolve_car(args.vehicle), '--race-ai=5',
                '--race-laps=' + str(args.laps),
                '--race-seed=' + str(args.seed), '--game-dir=' + str(game_directory()), '--debug',
                '--profile-label=' + args.label, '--profile-seconds=' + str(args.seconds)]
+    command.append('--profile-output=' + str(ROOT / ('build/frame_profile_' + args.label + '.json')))
+    if args.fps_limit is not None:
+        command.append('--profile-fps=' + str(args.fps_limit))
+    if args.drive:
+        command.append('--profile-drive')
     if args.without_debug:
         command.append('--no-debug-overlay')
     result = subprocess.run(command, cwd=ROOT, capture_output=True, text=True,
@@ -73,8 +83,11 @@ def main():
     rows = payload['frames']
     if not rows:
         raise ValueError('No native frame attribution was captured')
-    summary = summarize_frames(rows, payload['timing'].get('target_ms', 0),
-                               payload.get('capture_start_us'))
+    timing = payload['timing']
+    target_ms = timing.get('target_ms', 0)
+    if timing.get('fps_limit', 0) > 0:
+        target_ms = max(target_ms, 1000 / timing['fps_limit'])
+    summary = summarize_frames(rows, target_ms, payload.get('capture_start_us'))
     (ROOT / ('build/frame_profile_' + args.label + '_summary.json')).write_text(
         json.dumps(summary, indent=2), encoding='utf-8')
     print('Retained trace:', json.dumps({key: value for key, value in summary.items()

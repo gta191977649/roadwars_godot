@@ -44,6 +44,15 @@ void transaction_contract() {
     auto disabled = host.live;
     disabled.backend = RenderingBackend::direct3d12;
     require(validate_graphics_settings(disabled, capabilities, host.live) == Result::unavailable);
+    auto invalid = host.live;
+    invalid.pipeline = static_cast<GraphicsPipeline>(2);
+    require(validate_graphics_settings(invalid, capabilities, host.live) == Result::invalid_argument);
+    invalid = host.live;
+    invalid.enhanced.glow = -1;
+    require(validate_graphics_settings(invalid, capabilities, host.live) == Result::invalid_argument);
+    invalid = host.live;
+    invalid.enhanced.shafts = 3;
+    require(validate_graphics_settings(invalid, capabilities, host.live) == Result::invalid_argument);
     GraphicsSettingsTransaction resized(host);
     resized.observe_window_size(1100, 700);
     require(resized.draft().width == 1100 && resized.confirmed().height == 700);

@@ -175,4 +175,21 @@ void FrontendCanvas::text(FrontendFont font, float x, float y, std::string_view 
         x += static_cast<int>((g.width + f.spacing) * scale);
     }
 }
+void FrontendCanvas::surface_text(FrontendFont font, int x, int y, std::string_view value,
+                                  float source_scale, HudRect destination,
+                                  int surface_width, int surface_height) {
+    if (surface_width <= 0 || surface_height <= 0)
+        return;
+    const auto first = commands_.size();
+    // Original labels are centered and rasterized on the native icon surface first.
+    text(font, static_cast<float>(x), static_cast<float>(y), value, true, source_scale,
+         0xffffffff, 0xffffffff, FrontendVerticalAlign::center);
+    const float sx = static_cast<float>(destination.width) / surface_width;
+    const float sy = static_cast<float>(destination.height) / surface_height;
+    for (std::size_t i = first; i < commands_.size(); ++i)
+        for (auto& position : commands_[i].positions) {
+            position[0] = destination.x + position[0] * sx;
+            position[1] = destination.y + position[1] * sy;
+        }
+}
 } // namespace roadwars

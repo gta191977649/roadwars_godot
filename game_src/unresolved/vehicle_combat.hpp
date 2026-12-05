@@ -205,6 +205,7 @@ class VehicleCombat {
         std::vector<VehicleCombatOilVisual> oil_visual_triangles;
         std::array<unsigned, 5> oil_render_counts{};
         SmokeScreenState smoke;
+        bool smoke_callback_finished{};
         RearDeployKind deploy_kind{};
         RearDeployPoolState deployment;
         std::array<RearWeaponInstance, 5> instances;

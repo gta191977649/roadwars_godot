@@ -10,8 +10,7 @@ contain no Godot or operating-system APIs and build as a separate optional targe
 the portable gameplay core does not require ImGui.
 
 The Godot adapter supplies input, screen DPI and the last completed frame's visible
-viewport primitive count. It renders ImGui triangles through RenderingServer canvas
-items with per-command scissor rectangles. It captures Godot print/warning/error
+viewport primitive count. It renders ImGui triangles with native Control draw lists and per-command clipping. It captures Godot print/warning/error
 messages through a registered Logger. Caught host exceptions stop the failed
 simulation and expand the console so the error remains inspectable. Core fail-fast
 diagnostics are forwarded before their required assertion/abort; a terminated
@@ -48,7 +47,7 @@ linearly to zero at the radius. Segments clip to that sphere and subdivide at mo
 function. Moving closer reverses the fade without hysteresis or simulation state.
 Checkpoint and collision diagnostics remain independent of this route limit.
 
-FPS is ImGui's rolling average of host frame intervals; frame time is the current
+FPS is the reciprocal of the mean measured overlay frame interval; frame time is the current
 host interval in milliseconds, not GPU execution time. Triangles come from the
 visible viewport's actual primitive counter, not loaded mesh counts. The last
 completed render is necessarily reported on the following update. Font raster size
@@ -100,7 +99,7 @@ portable chase camera and clears mouse orbit once; selecting Player restores the
 player camera. This also works while paused. It does not enable Auto Drive or
 change AI/physics. Esc opens the original race menu; Continue/Esc resumes and
 Restart Race restores the complete starting grid and countdown. Godot SceneTree
-pause freezes the scheduler, native audio and RenderingServer particles while
+pause freezes the scheduler, native audio and GPUParticles3D nodes while
 the host continues menu/debug input. Replay remains unavailable.
 
 ## Frame pacing graph
@@ -138,8 +137,8 @@ smoke, ten-restart RID lifecycle, portable core tests and boundary/progress chec
 passed. No simulation policy or VSync mode was changed by these diagnostics.
 
 Frame attribution and the subsequent resource-preparation investigation are
-recorded in `docs/agent/frame_pacing.md`. The graph anchor is now the host callback
-entry, before route/debug construction. Use `python scripts/profile_frames.py`
+recorded in `docs/agent/frame_pacing.md`. The graph samples the entry to each distinct overlay frame.
+Manually stepped races use the same timing path as live play. Use `python scripts/profile_frames.py`
 for an opt-in native resource/stage trace; ordinary play does not collect it.
 
 ## Frontend unavailable actions
@@ -150,3 +149,11 @@ Esc or OK closes it without running the rejected action. Season/Multiplayer,
 unsupported option writes, Garage purchases and Replay use this common path.
 Single/Quick menu launches and Loading are live; see
 `docs/agent/evidence/menu_race_launch.md` for scope and acceptance.
+
+Race Debug, AI States and the console start collapsed. Render profile starts
+expanded. Their title bars allow manual expansion or collapse. Vehicle damage follows Inspect and
+uses a top-down live body/four-sided armor schematic (green healthy, red damaged,
+gray absent armor). Fix car restores health, armor and visual damage without
+changing position or ammunition; it is disabled during replay. The per-participant
+insensible switch blocks collision and combat health/visual damage. These are
+modern diagnostic controls, not recovered original UI or gameplay defaults.

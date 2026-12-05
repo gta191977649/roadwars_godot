@@ -139,6 +139,57 @@ int main(int argc, char** argv) {
     assert(combat.request(WeaponSlot::rear, 0));
     require(combat.advance(1.0f / 60, frame, track, nullptr, {}, error), error);
     assert(combat.advance(1.0f / 60, frame, track, nullptr, {}, error) == Result::unavailable);
+    VehicleCombatServices smoke_without_count;
+    smoke_without_count.effect_step = [](const VehicleCombatEffectStep&) { return Result::ok; };
+    assert(combat.advance(1.0f / 60, frame, track, nullptr, smoke_without_count, error) ==
+           Result::unavailable);
+    // 004a62b5 waits for embedded emitter +c84 IsEmpty before removing its callback.
+    // Readiness is independent: the weapon may be fired again while old smoke drains.
+    require(combat.load(resources, "Test", {"", "", "Smoke Screen"}, error), error);
+    WeaponTrailPool smoke_pool;
+    require(smoke_pool.configure("Smoke Screen", 1), "Smoke fixture pool");
+    ParticleRandom smoke_random(1);
+    VehicleCombatServices smoke_services;
+    smoke_services.effect_step = [&](const VehicleCombatEffectStep& step) {
+        assert(step.key.kind == VehicleCombatEffectKind::smoke && step.key.slot == WeaponSlot::rear);
+        return smoke_pool.advance(step.delta, step.emitting, step.position, step.velocity,
+                                  smoke_random, step.heading);
+    };
+    smoke_services.effect_count = [&](VehicleCombatEffectKey key, std::size_t& count) {
+        assert(key.kind == VehicleCombatEffectKind::smoke);
+        count = smoke_pool.active_count();
+        return Result::ok;
+    };
+    assert(combat.request(WeaponSlot::rear, 0));
+    for (unsigned tick = 0; tick < 40; ++tick)
+        require(combat.advance(.1f, frame, track, nullptr, smoke_services, error), error);
+    assert(!combat.slot(WeaponSlot::rear).active && combat.slot(WeaponSlot::rear).ready);
+    assert(!combat.callback_tokens().empty() && smoke_pool.active_count() > 0);
+    const auto live_particle = smoke_pool.draw_order().front();
+    const auto remaining = smoke_pool.particles()[live_particle].remaining_life;
+    require(combat.advance(.1f, frame, track, nullptr, smoke_services, error), error);
+    assert(smoke_pool.particles()[live_particle].remaining_life < remaining);
+    bool observed_empty_before_removal{};
+    for (unsigned tick = 0; tick < 120 && !combat.callback_tokens().empty(); ++tick) {
+        require(combat.advance(.1f, frame, track, nullptr, smoke_services, error), error);
+        if (smoke_pool.active_count() == 0 && !combat.callback_tokens().empty())
+            observed_empty_before_removal = true;
+    }
+    assert(observed_empty_before_removal && smoke_pool.active_count() == 0 &&
+           combat.callback_tokens().empty());
+    // A fresh activation during drain must reuse the callback and restart emission.
+    require(combat.load(resources, "Test", {"", "", "Smoke Screen"}, error), error);
+    smoke_pool.reset();
+    assert(combat.request(WeaponSlot::rear, 0));
+    for (unsigned tick = 0; tick < 35; ++tick)
+        require(combat.advance(.1f, frame, track, nullptr, smoke_services, error), error);
+    assert(!combat.slot(WeaponSlot::rear).active && smoke_pool.active_count() > 0);
+    assert(!combat.callback_tokens().empty());
+    assert(combat.request(WeaponSlot::rear, 0));
+    for (unsigned tick = 0; tick < 2; ++tick)
+        require(combat.advance(.1f, frame, track, nullptr, smoke_services, error), error);
+    assert(combat.slot(WeaponSlot::rear).active && combat.slot(WeaponSlot::rear).ammunition == 0 &&
+           combat.callback_tokens().size() == 1);
     require(combat.load(resources, "Test", {"", "", "Oil Slick"}, error), error);
     frame.route_node = 0;
     unsigned oil_draws{};

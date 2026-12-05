@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -24,10 +25,11 @@ def main():
     names = ('graphics.cfg', 'graphics.last-good.cfg', 'graphics.cfg.tmp')
     previous = {name: (userdata / name).read_bytes() if (userdata / name).exists() else None for name in names}
     base = [engine, '--path', str(ROOT / 'platform/godot/project'), '--resolution', '960x540']
-    def run(script, driver=None, assets=False):
+    def run(script, driver=None, assets=False, user_args=()):
         command = base + (['--rendering-driver', driver, '--rendering-method',
                            'gl_compatibility' if driver in ('opengl3', 'opengl3_angle') else 'forward_plus'] if driver else []) + ['--script', 'res://' + script, '--', '--no-debug-overlay']
         command += ['--game-dir=' + local['game_dir']] if assets else ['--diagnostic']
+        command.extend(user_args)
         result = subprocess.run(command, cwd=ROOT, capture_output=True, text=True, timeout=120)
         print(result.stdout)
         print(result.stderr, file=sys.stderr)
@@ -37,7 +39,13 @@ def main():
         for name in names:
             (userdata / name).unlink(missing_ok=True)
         run('graphics_smoke_test.gd', 'vulkan')
-        run('graphics_startup_smoke_test.gd')
+        # Version-one files from before pipeline selection lack all style keys.
+        cfg = userdata / 'graphics.cfg'
+        lines = cfg.read_text(encoding='utf-8').splitlines(keepends=True)
+        cfg.write_text(''.join(line for line in lines
+                               if not line.startswith(('pipeline=', 'enhanced.'))),
+                       encoding='utf-8')
+        run('graphics_startup_smoke_test.gd', user_args=('--expect-legacy-style',))
         if sys.platform == 'win32':
             run('graphics_quality_smoke_test.gd', 'vulkan')
             run('graphics_vulkan_smoke_test.gd', 'vulkan')
@@ -51,6 +59,15 @@ def main():
             asset_driver = 'vulkan'
             run('chrome_assets_smoke_test.gd', asset_driver, True)
             run('graphics_menu_smoke_test.gd', asset_driver, True)
+            run('graphics_pipeline_smoke_test.gd', asset_driver, True,
+                ('--race', '--race-track=CITY ASSAULT', '--race-ai=2', '--race-seed=31', '--expect-enhanced'))
+            with tempfile.TemporaryDirectory(prefix='roadwars-materials-') as material_dir:
+                run('classic_pipeline_test.gd', asset_driver, True,
+                    ('--race', '--race-track=City Assault', '--race-ai=5', '--race-seed=31',
+                     '--capture-output=' + material_dir))
+            for driver in ('vulkan', 'opengl3') if sys.platform == 'win32' else (asset_driver,):
+                run('graphics_sun_occlusion_test.gd', driver, True,
+                    ('--race', '--race-track=Badlands', '--race-seed=31', '--race-ai=1'))
     finally:
         userdata.mkdir(parents=True, exist_ok=True)
         for name, contents in previous.items():

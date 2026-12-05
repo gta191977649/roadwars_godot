@@ -30,6 +30,8 @@ class FrontendCanvas {
     void text(FrontendFont, float x, float y, std::string_view, bool centered = false,
               float scale = 1, std::uint32_t top = 0xffffffff, std::uint32_t bottom = 0xffffffff,
               FrontendVerticalAlign vertical = FrontendVerticalAlign::top, float top_offset_x = 0);
+    void surface_text(FrontendFont, int x, int y, std::string_view, float source_scale,
+                      HudRect destination, int surface_width, int surface_height);
     int text_width(FrontendFont, std::string_view, float scale = 1) const;
     int font_height(FrontendFont, float scale = 1) const;
     std::span<const HudQuad> commands() const { return commands_; }

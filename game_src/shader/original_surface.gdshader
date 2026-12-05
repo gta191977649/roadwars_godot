@@ -6,7 +6,11 @@ render_mode cull_back
 #ifdef RW_UNSHADED
     ,unshaded
 #else
+#ifdef RW_ENHANCED
+    ,diffuse_burley,specular_schlick_ggx
+#else
     ,vertex_lighting,diffuse_lambert,specular_disabled
+#endif
 #endif
 #endif
 #ifdef RW_DEPTH_WRITE
@@ -17,9 +21,11 @@ render_mode cull_back
 #ifdef RW_NO_DEPTH_TEST
     ,depth_test_disabled
 #endif
+#ifndef RW_ENHANCED
 #ifndef RW_FOG
 #ifndef RW_CHROME
     ,fog_disabled
+#endif
 #endif
 #endif
 #ifdef RW_ADDITIVE
@@ -91,7 +97,14 @@ vec3 decode_color(vec3 color) {
 void fragment() {
     vec4 color = texture(diffuse_map, UV) * tint;
     vec4 original_color = original_vertex_override.a >= 0.0 ? original_vertex_override : COLOR;
-    color.rgb *= decode_color(original_color.rgb);
+    vec3 baked_color = decode_color(original_color.rgb);
+#ifdef RW_ENHANCED
+    // Lift baked shade in linear space without changing the hue of the artist's tint.
+    float baked_luminance = dot(baked_color, vec3(0.2126, 0.7152, 0.0722));
+    float shade_lift = mix(1.0, inversesqrt(max(baked_luminance, 0.04)), 0.45);
+    baked_color = min(baked_color * shade_lift, vec3(1.0));
+#endif
+    color.rgb *= baked_color;
     color.a *= original_color.a;
 #ifdef RW_CHROME
     // Single-pass stage1 ADD follows stage0 texture * Gouraud diffuse.
@@ -109,13 +122,41 @@ void fragment() {
     if (color.a <= 0.0) discard;
 #endif
     ALBEDO = color.rgb;
+#ifdef RW_ENHANCED
+#ifdef RW_PAINT
+    ROUGHNESS = 0.36;
+    METALLIC = 0.0;
+    SPECULAR = 0.36;
+    CLEARCOAT = 0.20;
+    CLEARCOAT_ROUGHNESS = 0.32;
+#else
+    ROUGHNESS = 0.85;
+    SPECULAR = 0.2;
+#ifdef RW_LEAF
+    ROUGHNESS=0.88;
+    BACKLIGHT=0.24*ALBEDO;
+#endif
+#ifdef RW_RUBBER
+    ROUGHNESS=0.93;
+#endif
+#endif
+#else
     ROUGHNESS = 1.0;
+#endif
 #ifdef RW_FOG
 #ifndef RW_CHROME
     FOG = vec4(original_fog_color, original_fog_amount);
 #endif
 #endif
+#ifdef RW_GLASS
+    ROUGHNESS=0.20;
+    METALLIC=0.0;
+    SPECULAR=0.48;
+#endif
 #ifdef RW_ALPHA
     ALPHA = color.a;
+#ifdef RW_ALPHA_SCISSOR
+    ALPHA_SCISSOR_THRESHOLD = 0.001;
+#endif
 #endif
 }

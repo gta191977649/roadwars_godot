@@ -117,14 +117,28 @@ Result RaceReplayTrack::step(bool forward, const ReplayTarget& target) {
     return seek(records_[index].time, target);
 }
 // RE: 93b4e4c301a5694b55e16977c2e52f4971bd9089659e3d58617c8af2368436c8:function:0049e232
-Result RaceReplayTrack::apply_pose(float time, const ReplayTarget& target) const {
+Result RaceReplayTrack::apply_pose(float time, const ReplayTarget& target, bool seeking) const {
     if (!target.pose || records_.empty())
         return Result::unavailable;
-    auto after = std::lower_bound(records_.begin(), records_.end(), time,
-                                  [](const auto& a, float t) { return a.time < t; });
-    if (after == records_.end())
-        after = std::prev(records_.end());
+    if (seeking) {
+        const auto sample = std::lower_bound(
+            records_.begin(), records_.end(), time,
+            [](const auto& record, float value) { return record.time < value; });
+        if (sample != records_.end() && sample->time == time) {
+            const auto angles = unpack_replay_angles(sample->packed_angles);
+            return target.pose({sample->position, sample->velocity, angles[0], angles[1], angles[2],
+                                sample->steering_tenths / 10.f, sample->wheel_spin_tenths / 10.f,
+                                sample->nitrous != 0, sample->route_node, false});
+        }
+        // Non-sample diagnostic seeks retain interpolation; native UI selects samples.
+    }
+    // Native playback advances the sample cursor while next.time <= current.time.
+    auto after = std::upper_bound(
+        records_.begin(), records_.end(), time,
+        [](float value, const auto& record) { return value < record.time; });
     const auto before = after == records_.begin() ? after : std::prev(after);
+    if (after == records_.end())
+        after = before;
     const float fraction =
         after->time == before->time ? 1.f : (time - before->time) / (after->time - before->time);
     const auto a = unpack_replay_angles(before->packed_angles);
@@ -139,7 +153,7 @@ Result RaceReplayTrack::apply_pose(float time, const ReplayTarget& target) const
                         lerp(before->velocity, after->velocity, fraction),
                         interpolate_original_camera_angle(a[0], b[0], fraction), pitch, roll,
                         before->steering_tenths / 10.f, before->wheel_spin_tenths / 10.f,
-                        before->nitrous != 0, after->route_node});
+                        before->nitrous != 0, after->route_node, !seeking});
 }
 // RE: 93b4e4c301a5694b55e16977c2e52f4971bd9089659e3d58617c8af2368436c8:function:0049da23
 Result RaceReplayTrack::seek(float time, const ReplayTarget& target) {
@@ -171,7 +185,7 @@ Result RaceReplayTrack::seek(float time, const ReplayTarget& target) {
         }
     }
     cursor_ = time;
-    return apply_pose(time, target);
+    return apply_pose(time, target, true);
 }
 // RE: 93b4e4c301a5694b55e16977c2e52f4971bd9089659e3d58617c8af2368436c8:function:0049dd5e
 Result RaceReplayTrack::advance(float dt, const ReplayTarget& target) {

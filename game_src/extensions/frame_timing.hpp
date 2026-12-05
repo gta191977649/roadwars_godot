@@ -12,6 +12,7 @@ class FrameTiming {
     struct Summary {
         float mean{}, p95{}, p99{}, maximum{};
         std::size_t count{}, late{};
+        float fps() const { return mean > 0 ? 1000.0f / mean : 0; }
     };
     void record(float milliseconds) {
         if (!std::isfinite(milliseconds) || milliseconds <= 0)

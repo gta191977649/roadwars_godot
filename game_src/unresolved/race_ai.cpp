@@ -118,15 +118,81 @@ int race_ai_behavior(float health, float maximum, bool front, bool rear) {
         return front ? 5 : 4;
     return front ? 6 : 1;
 }
+// RE: 93b4e4c301a5694b55e16977c2e52f4971bd9089659e3d58617c8af2368436c8:function:0041e3a6
+bool race_ai_obstacle_near(const VehicleState& self, const VehicleParameters& parameters,
+                           int self_node, const RaceAiObstacle& obstacle, int node_count) {
+    if (obstacle.route_node < 0)
+        return true;
+    const auto gap = std::abs(self_node - obstacle.route_node);
+    if (gap > 2 && gap < node_count - 3)
+        return false;
+    if (length(sub(self.position, obstacle.position)) > parameters.length + obstacle.length + 2)
+        return false;
+    const bool obstacle_lower = obstacle.position.y < self.position.y;
+    const float lower_length = obstacle_lower ? obstacle.length : parameters.length;
+    const float lower_height = obstacle_lower ? obstacle.height : parameters.height;
+    const float lower_pitch = obstacle_lower ? obstacle.pitch_degrees : self.pitch_degrees;
+    // The native helper passes the stored pitch directly to sin, without degree conversion.
+    const float extent = static_cast<float>(
+        std::abs(std::sin(static_cast<double>(lower_pitch))) *
+            std::max(lower_length - lower_height, 0.0f) + lower_height);
+    return std::abs(self.position.y - obstacle.position.y) <= extent;
+}
+// RE: 93b4e4c301a5694b55e16977c2e52f4971bd9089659e3d58617c8af2368436c8:function:004188fe
+float race_ai_destroyed_bias(Vec3 current, Vec3 next, Vec3 obstacle) {
+    auto segment = sub(next, current);
+    auto offset = sub(obstacle, current);
+    segment.y = offset.y = 0;
+    const bool before = dot(segment, offset) < 0;
+    const float angle = (before ? -90.f : 90.f) * kRadians;
+    const float sine = std::sin(angle), cosine = std::cos(angle);
+    const Vec3 rotated{segment.x * cosine + segment.z * sine, 0,
+                        segment.z * cosine - segment.x * sine};
+    const float modulus = length(offset);
+    if (modulus != 0)
+        offset = scale(offset, 1 / modulus);
+    // Listing00418a44/00418ada establishes that offset, not segment, is normalized.
+    const float projection = std::abs(dot(offset, rotated));
+    if (projection * modulus < 5)
+        return before ? 3.f : -3.f;
+    return 0;
+}
 // RE: 93b4e4c301a5694b55e16977c2e52f4971bd9089659e3d58617c8af2368436c8:function:00419597
-void RaceAi::scan(const VehicleState& vehicle, std::span<const RaceAiObstacle> obstacles) {
+void RaceAi::scan(const RaceRoute& route, const RaceRouteProgress& progress,
+                   const VehicleState& vehicle, const VehicleParameters& parameters,
+                   std::span<const RaceAiObstacle> obstacles) {
     state_.front = state_.rear = state_.left = state_.right = false;
     state_.front_strength = state_.rear_strength = state_.left_strength = state_.right_strength = 0;
     state_.front_speed = 0;
+    state_.front_obstacle = -1;
     constexpr std::array<std::array<float, 3>, 4> sectors{
         {{176, 184, 20}, {-4, 4, 20}, {-140, -60, 6}, {60, 140, 6}}};
-    for (const auto& obstacle : obstacles) {
+    for (std::size_t obstacle_index = 0; obstacle_index < obstacles.size(); ++obstacle_index) {
+        const auto& obstacle = obstacles[obstacle_index];
         if (!obstacle.active)
+            continue;
+        if (obstacle.internal_hp <= 0 && obstacle.route_node >= 0) {
+            const int gap = std::abs(progress.current_node - obstacle.route_node);
+            if (gap > 5 && gap < static_cast<int>(route.nodes().size()) - 6)
+                state_.destroyed_bias = 0;
+            else {
+                bool latch = false;
+                const auto next = route.sample(
+                    state_.next_route_node,
+                    route.wrap(obstacle.next_route_node < 0 ? obstacle.route_node + 1
+                                                           : obstacle.next_route_node) -
+                        state_.next_route_node,
+                    progress.on_branch, progress.branch_recent, state_.behavior,
+                    state_.lateral_offset, latch);
+                const auto current = route.sample(
+                    state_.next_route_node, obstacle.route_node - state_.next_route_node,
+                    progress.on_branch, progress.branch_recent, state_.behavior,
+                    state_.lateral_offset, latch);
+                state_.destroyed_bias = race_ai_destroyed_bias(current, next, obstacle.position);
+            }
+        }
+        if (!race_ai_obstacle_near(vehicle, parameters, progress.current_node, obstacle,
+                                   static_cast<int>(route.nodes().size())))
             continue;
         for (std::size_t sector = 0; sector < sectors.size(); ++sector) {
             const auto& parameters = sectors[sector];
@@ -147,6 +213,7 @@ void RaceAi::scan(const VehicleState& vehicle, std::span<const RaceAiObstacle> o
                 state_.front = true;
                 state_.front_strength = strength;
                 state_.front_speed = length(obstacle.velocity);
+                state_.front_obstacle = static_cast<int>(obstacle_index);
             } else if (sector == 2 && state_.left_strength < strength) {
                 state_.left = true;
                 state_.left_strength = strength;
@@ -194,10 +261,12 @@ void RaceAi::advance_offset(const RaceRoute& route, const RaceRouteProgress& pro
         state_.desired_offset = 100;
         state_.offset_cooldown = 1;
     }
-    const float step = (progress.finished ? 100.0f : 2.0f) * dt;
-    if (state_.desired_offset < state_.lateral_offset)
+    const float step = (progress.finished ? 100.0f : state_.destroyed_bias == 0 ? 2.f : 4.f) * dt;
+    const float destination = state_.desired_offset + state_.destroyed_bias;
+    // The comparison includes4acc, but the original overshoot clamps use4ac0 alone.
+    if (destination < state_.lateral_offset)
         state_.lateral_offset = std::max(state_.desired_offset, state_.lateral_offset - step);
-    else if (state_.desired_offset > state_.lateral_offset)
+    else if (destination > state_.lateral_offset)
         state_.lateral_offset = std::min(state_.desired_offset, state_.lateral_offset + step);
 }
 
@@ -211,12 +280,17 @@ Result RaceAi::update(const RaceRoute& route, RaceRouteProgress& progress,
         !std::isfinite(dt) || dt < 0 || !std::isfinite(grip) || grip < 0 ||
         !std::isfinite(race_time) || !std::isfinite(parameters.max_wheel_angle_degrees) ||
         parameters.max_wheel_angle_degrees <= 0 || !std::isfinite(internal_hp) ||
-        !std::isfinite(maximum_internal_hp) || internal_hp < 0 || maximum_internal_hp <= 0) {
+        !std::isfinite(maximum_internal_hp) || maximum_internal_hp <= 0) {
         error = "Invalid original AI input";
         return Result::invalid_argument;
     }
     output_ = {};
     output_.steering_degrees = vehicle.steering_degrees;
+    if (internal_hp <= 0) {
+        output_.branch = "Disabled";
+        error.clear();
+        return Result::ok;
+    }
     const float speed = vehicle.cached_speed;
     if (race_time < .25f) {
         output_.engine_throttle = progress.finished ? 0.0f : 1.0f;
@@ -224,12 +298,17 @@ Result RaceAi::update(const RaceRoute& route, RaceRouteProgress& progress,
         error.clear();
         return Result::ok;
     }
+    state_.next_route_node = route.wrap(progress.current_node + 1);
     if (refresh) {
-        scan(vehicle, obstacles);
+        scan(route, progress, vehicle, parameters, obstacles);
         state_.behavior =
             race_ai_behavior(internal_hp, maximum_internal_hp, state_.front, state_.rear);
         state_.moving_backward = dot(direction(vehicle.heading_degrees), vehicle.velocity) <= 0;
     }
+    // The native front-car pointer is cached by sensing, but its velocity is read live.
+    if (state_.front_obstacle >= 0 &&
+        static_cast<std::size_t>(state_.front_obstacle) < obstacles.size())
+        state_.front_speed = length(obstacles[static_cast<std::size_t>(state_.front_obstacle)].velocity);
     advance_offset(route, progress, dt);
     const int base = route.wrap(progress.current_node + 1);
     bool branch_latch = false;
@@ -339,7 +418,7 @@ Result RaceAi::update(const RaceRoute& route, RaceRouteProgress& progress,
             output_.brake_amount = .99f;
     } else if (state_.front && state_.front_strength > .55f && speed > 5) {
         if (state_.front_speed < length(vehicle.velocity) && output_.engine_throttle != 0)
-            output_.engine_throttle = 1;
+            output_.engine_throttle = 0;
     }
     if (speed > 2.5f && state_.moving_backward && state_.recovery_timer < 100)
         output_.brake_amount = 1;

@@ -5,6 +5,7 @@
 #include "game_src/unresolved/garage_session.hpp"
 #include "game_src/unresolved/race_loadout.hpp"
 #include "game_src/unresolved/sound_options.hpp"
+#include "game_src/unresolved/season_frontend_host.hpp"
 #include <array>
 #include <memory>
 #include <optional>
@@ -12,11 +13,14 @@
 namespace roadwars {
 class FrontendVideo;
 class FrontendScene;
+struct SeasonFactoryState;
 struct FrontendVideoAudio;
 struct FrontendInput {
     bool left{}, right{}, up{}, down{}, accept{}, back{}, any_key{};
     bool pointer_moved{}, pointer_accept{};
     float pointer_x{}, pointer_y{};
+    std::string text;
+    bool backspace{}, delete_key{}, change_case{};
 };
 struct FrontendScreenInfo {
     std::string_view id, config, icons;
@@ -27,13 +31,17 @@ struct FrontendSelection {
     bool available{}, fade{};
     float radius{50};
 };
-enum class FrontendRaceMode { none, single, quick, attract };
+enum class FrontendRaceMode { none, single, quick, attract, season };
 struct FrontendRaceRequest {
     FrontendRaceMode mode{FrontendRaceMode::none};
     std::string character, track;
     int laps{3};
     std::uint32_t seed{1};
     std::optional<RaceLoadout> player_loadout;
+    std::optional<SeasonProfile> season_profile;
+    std::string profile_name;
+    std::shared_ptr<SeasonFactoryState> season_factories;
+    bool reverse{};
 };
 class MenuFrontend {
   public:
@@ -43,12 +51,20 @@ class MenuFrontend {
     MenuFrontend& operator=(const MenuFrontend&) = delete;
     Result start(std::string& error, std::string_view initial_screen = "publisher_1");
     Result show_pause(std::span<const HudQuad> backdrop, std::string& error,
-                      bool race_finished = false, bool replay_available = true);
+                      bool race_finished = false, bool replay_available = true,
+                      bool season = false);
     Result advance(double elapsed, const FrontendInput&, std::string& error);
     Result preview(std::string_view id, double seconds, std::string_view variant,
                    std::string& error);
     Result show_race_results(std::span<const FrontendPreviewRacer>, std::string_view track,
                              std::string& error);
+    Result show_season_results(const SeasonProfile&, std::string_view name,
+                              std::span<const FrontendPreviewRacer>, std::string_view track,
+                              std::string& error);
+    void restore_season_factories(std::shared_ptr<SeasonFactoryState> factories) {
+        race_request_.season_factories = std::move(factories);
+    }
+    void set_season_profile_host(SeasonProfileHost* host) { season_host_ = host; }
     std::string_view screen() const { return screen_; }
     std::string_view action() const { return action_; }
     std::string_view assertion_message() const { return assertion_message_; }
@@ -103,6 +119,19 @@ class MenuFrontend {
 
   private:
     ResourceStore& resources_;
+    SeasonProfileHost* season_host_{};
+    std::optional<SeasonProfile> season_;
+    std::vector<std::string> season_names_;
+    std::string season_name_, season_edit_name_{"NEW SEASON"};
+    std::string season_dialog_, season_dialog_return_;
+    std::size_t season_cursor_{};
+    Result refresh_season_names(std::string& error);
+    Result advance_season_list(double, const FrontendInput&, std::string&);
+    Result begin_season(std::string_view league, std::string& error);
+    Result resume_season(SeasonProfile, std::string_view name, std::string& error);
+    Result save_season(std::string& error);
+    Result prepare_season_race(std::string& error);
+    Result show_season_standings(std::string& error);
     SoundOptionsHost* sound_host_{};
     bool audio_restart_requested_{};
     bool loading_black_pending_{};
@@ -114,8 +143,8 @@ class MenuFrontend {
     GraphicsSettingsHost* graphics_host_{};
     std::unique_ptr<GraphicsSettingsTransaction> graphics_;
     double graphics_time_{};
-    bool graphics_quality_{}, graphics_discard_{};
-    bool graphics_save_yes_{}, graphics_leave_after_save_{};
+    bool graphics_display_page_{}, graphics_save_dialog_{};
+    bool graphics_save_yes_{};
     void refresh_graphics_rows();
     Result advance_graphics(double, const FrontendInput&, std::string&);
     void edit_graphics(std::string_view id, int direction);

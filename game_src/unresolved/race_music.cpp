@@ -157,7 +157,13 @@ Result decode_ms_adpcm_wave(std::span<const std::byte> bytes, WavePcm& output) {
 }
 // RE: 93b4e4c301a5694b55e16977c2e52f4971bd9089659e3d58617c8af2368436c8:function:00462cbc
 Result RaceMusic::load(ResourceStore& resources, std::string& error) {
+    end_of_race_ = false;
     return load_track(resources, "Sfx/RaceMusic.wav", "INGAMEMUSIC", error);
+}
+// RE: 93b4e4c301a5694b55e16977c2e52f4971bd9089659e3d58617c8af2368436c8:function:00462f91
+Result RaceMusic::load_end_of_race(ResourceStore& resources, std::string& error) {
+    end_of_race_ = true;
+    return load_track(resources, "Sfx/EndOfRace.wav", "MUSIC", error);
 }
 // RE-STUB: 93b4e4c301a5694b55e16977c2e52f4971bd9089659e3d58617c8af2368436c8:function:00462bed
 Result RaceMusic::load_menu(ResourceStore& resources, std::string& error) {

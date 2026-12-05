@@ -105,5 +105,7 @@ func run_test() -> void:
     if not require(host.get_live_rids()==0 and host.get_debug_live_rids()==0,"Replay teardown leaked rendering owners"):
         return
     host.free()
+    # Let the audio mixer release its stopped playback on its next mix cycles.
+    await create_timer(0.1).timeout
     print("ROADWARS_REPLAY_SMOKE_OK")
     quit(0)

@@ -79,6 +79,7 @@ std::uint32_t RaceSession::random() {
 Result RaceSession::load(ResourceStore& resources, const TrackCollision& collision,
                          const RaceOptions& options, VehicleDynamics& player, std::string& error) {
     if (options.laps < 1 || options.laps > 10 || options.ai_count < 0 || options.ai_count > 5 ||
+        (options.season_grid && (options.ai_count != 5 || options.season_player_slot >= 6)) ||
         (options.diagnostic_weapon_lock_seconds != 0 &&
          options.diagnostic_weapon_lock_seconds != 20)) {
         error = "Race requires 1..10 laps and 0..5 AI";
@@ -104,7 +105,7 @@ Result RaceSession::load(ResourceStore& resources, const TrackCollision& collisi
     weapon_lock_seconds_ = options.diagnostic_weapon_lock_seconds;
     collision_ = &collision;
     random_state_ = options.seed;
-    if (route_.load(resources, options.track, error) != Result::ok)
+    if (route_.load(resources, options.track, error, options.reverse) != Result::ok)
         return Result::unavailable;
     Configuration config;
     float difficulty{};
@@ -133,7 +134,8 @@ Result RaceSession::load(ResourceStore& resources, const TrackCollision& collisi
         fire_audio_.initialize(CombatSample::fire) != Result::ok ||
         nitrous_audio_.initialize(CombatSample::nitrous) != Result::ok)
         return Result::unavailable;
-    if (config.load(resources, "Game Options/Single Race/RaceInit.ini") != Result::ok ||
+    if (config.load(resources, options.season_grid ? "Game Options/Season Race/RaceInit.ini"
+                                                  : "Game Options/Single Race/RaceInit.ini") != Result::ok ||
         config.number("DATA", "SECONDSTILLGO", initial_countdown_) != Result::ok ||
         !std::isfinite(initial_countdown_) || initial_countdown_ < 1) {
         error = "Original race countdown is missing or malformed";
@@ -169,8 +171,15 @@ Result RaceSession::load(ResourceStore& resources, const TrackCollision& collisi
         decode_msh(bytes, world, error) != Result::ok)
         return Result::unavailable;
     for (int i = 0; i <= options.ai_count; ++i) {
+        const auto grid_slot = options.season_grid
+                                   ? (i == options.ai_count ? options.season_player_slot
+                                      : static_cast<std::size_t>(i) < options.season_player_slot
+                                            ? static_cast<std::size_t>(i)
+                                            : static_cast<std::size_t>(i + 1))
+                                   : static_cast<std::size_t>(i);
         TrackSpawn pose;
-        if (!start(world, {}, "Start" + std::to_string(i + 1), pose)) {
+        if (!start(world, {}, "Start" + std::to_string(grid_slot + 1) +
+                                  (options.reverse ? "_Reverse" : ""), pose)) {
             error = "Original race grid start is missing";
             return Result::not_found;
         }
@@ -185,9 +194,13 @@ Result RaceSession::load(ResourceStore& resources, const TrackCollision& collisi
         spawns_.push_back(pose);
         RaceParticipant racer;
         if (i < options.ai_count) {
-            const auto pick = static_cast<std::size_t>(random() % available.size());
-            racer.character = available[pick];
-            available.erase(available.begin() + pick);
+            if (options.season_grid)
+                racer.character = (*options.season_grid)[grid_slot].character;
+            else {
+                const auto pick = static_cast<std::size_t>(random() % available.size());
+                racer.character = available[pick];
+                available.erase(available.begin() + pick);
+            }
             racer.owned_vehicle = std::make_unique<VehicleDynamics>();
             racer.vehicle = racer.owned_vehicle.get();
             VehicleParameters parameters;
@@ -216,12 +229,22 @@ Result RaceSession::load(ResourceStore& resources, const TrackCollision& collisi
     }
     vehicle_particles_.resize(racers_.size());
     ParticleRandom particle_setup([this] { return random(); });
-    for (auto& effects : vehicle_particles_) {
+    for (std::size_t i = 0; i < vehicle_particles_.size(); ++i) {
+        auto& effects = vehicle_particles_[i];
         if (effects.sparks.configure(vehicle_spark_settings(special_effects_scalar_)) != Result::ok)
             return Result::unavailable;
-        for (auto& tire : effects.tires)
-            if (tire.configure(special_effects_scalar_, particle_setup) != Result::ok)
+        if (options.season_factories) {
+            const auto found = options.season_factories->characters.find(
+                ResourceStore::canonical(racers_[i].character));
+            if (found == options.season_factories->characters.end() || !found->second.tires_initialized) {
+                error = "Season vehicle particle factory state unavailable";
                 return Result::unavailable;
+            }
+            effects.tires = found->second.tires;
+        } else
+            for (auto& tire : effects.tires)
+                if (tire.configure(special_effects_scalar_, particle_setup) != Result::ok)
+                    return Result::unavailable;
     }
     RaceLoadoutTable loadouts;
     if (loadouts.load(resources, options.track, error) != Result::ok)
@@ -236,6 +259,17 @@ Result RaceSession::load(ResourceStore& resources, const TrackCollision& collisi
             const auto* descriptor = find_weapon_descriptor(name);
             if (!descriptor)
                 return Result::unavailable;
+            if (slot == 2 && options.season_factories) {
+                const auto found = options.season_factories->characters.find(
+                    ResourceStore::canonical(racer.character));
+                if (found == options.season_factories->characters.end() ||
+                    ResourceStore::canonical(found->second.rear_weapon) != ResourceStore::canonical(name)) {
+                    error = "Season rear weapon factory state unavailable";
+                    return Result::unavailable;
+                }
+                rear_blasts_[equipment_index] = found->second.rear_blasts;
+                return Result::ok;
+            }
             if (slot == 2 &&
                 (descriptor->name == "Grenades" || descriptor->name == "Land Mines" ||
                  descriptor->name == "Reactive Mines" || descriptor->name == "Arachnoids"))
@@ -244,7 +278,13 @@ Result RaceSession::load(ResourceStore& resources, const TrackCollision& collisi
                         return Result::unavailable;
             return Result::ok;
         };
-        if (equipment_index == static_cast<std::size_t>(options.ai_count) &&
+        if (options.season_grid) {
+            racer.loadout = (*options.season_grid)[season_grid_slot(equipment_index)].loadout;
+            for (std::size_t slot = 0; slot < racer.loadout.weapons.size(); ++slot)
+                if (!racer.loadout.weapons[slot].empty() &&
+                    installers.weapon(slot, racer.loadout.weapons[slot]) != Result::ok)
+                    return Result::unavailable;
+        } else if (equipment_index == static_cast<std::size_t>(options.ai_count) &&
             options.player_loadout) {
             racer.loadout = *options.player_loadout;
             for (std::size_t slot = 0; slot < racer.loadout.weapons.size(); ++slot)
@@ -269,6 +309,9 @@ Result RaceSession::load(ResourceStore& resources, const TrackCollision& collisi
             racer.vehicle->initialize(std::move(parameters), collision, error) != Result::ok)
             return Result::unavailable;
         racer.vehicle->set_equipment(std::move(equipment));
+        if (options.season_grid)
+            racer.vehicle->set_equipment(
+                (*options.season_grid)[season_grid_slot(equipment_index)].condition);
         initial_equipment_.push_back(racer.vehicle->equipment());
         MeshObject body;
         if (resources.read("Cars/" + racer.character + "/Body/SpatialObject.msh", bytes) !=
@@ -293,7 +336,7 @@ Result RaceSession::load(ResourceStore& resources, const TrackCollision& collisi
     }
     for (std::size_t i = 0; i < racers_.size(); ++i)
         racers_[i].vehicle->set_respawn_handler([this, i] { return rescue(i); });
-    if (start_.load(resources, world, options.car, spawns_, collision, error) != Result::ok)
+    if (start_.load(resources, world, options.car, spawns_, collision, error, options.reverse) != Result::ok)
         return Result::unavailable;
     if (scene_combat_.load(resources, options.track, world, error) != Result::ok)
         return Result::unavailable;
@@ -399,7 +442,10 @@ Result RaceSession::restart(std::string& error) {
             pool.reset();
     nitrous_trails_.clear();
     nitrous_trails_.resize(racers_.size());
-    for (std::size_t i = 0; i < racers_.size(); ++i) {
+    for (std::size_t grid_slot = 0; grid_slot < racers_.size(); ++grid_slot) {
+        const auto i = !options_.season_grid ? grid_slot
+                       : grid_slot == options_.season_player_slot ? player_index()
+                       : grid_slot < options_.season_player_slot ? grid_slot : grid_slot - 1;
         auto& racer = racers_[i];
         if (racer.vehicle->initialize(racer.vehicle->parameters(), *collision_, error) !=
             Result::ok)
@@ -412,6 +458,16 @@ Result RaceSession::restart(std::string& error) {
             combat->load(*resources_, racer.character, racer.loadout.weapons, error) != Result::ok)
             return Result::unavailable;
         racer.vehicle->set_combat(std::move(combat));
+        if (options_.season_grid) {
+            const auto& saved = (*options_.season_grid)[season_grid_slot(i)];
+            for (std::size_t slot = 0; slot < 3; ++slot)
+                if (racer.vehicle->combat()->slot(static_cast<WeaponSlot>(slot)).descriptor &&
+                    racer.vehicle->combat()->replay_ammunition(static_cast<WeaponSlot>(slot),
+                                                               saved.weapon_ammunition[slot]) != Result::ok) {
+                    error = "Cannot restore season weapon magazine";
+                    return Result::invalid_argument;
+                }
+        }
         racer.vehicle->combat()->observe_replay_requests(
             [this, i](WeaponSlot slot, int ammunition) {
                 if (i < replay_tracks_.size())
@@ -421,6 +477,13 @@ Result RaceSession::restart(std::string& error) {
         if (visuals->load(*resources_, racer.character, racer.loadout.paint_job, error) !=
             Result::ok)
             return Result::unavailable;
+        if (options_.season_grid) {
+            const auto& saved = (*options_.season_grid)[season_grid_slot(i)];
+            if (saved.visuals && visuals->restore_state(*saved.visuals) != Result::ok) {
+                error = "Cannot restore season vehicle damage presentation";
+                return Result::unavailable;
+            }
+        }
         racer.vehicle->set_damage_visuals(std::move(visuals));
         racer.vehicle->damage_visuals()->observe_replay_mutations(
             [this, i](const VehicleTextureMark& mark) {
@@ -434,7 +497,8 @@ Result RaceSession::restart(std::string& error) {
         racer.vehicle->set_damage_visual_handler(
             [this, i](const VehicleDamageVisualContact& contact) {
                 ParticleRandom shared([this] { return random(); });
-                return racers_[i].vehicle->damage_visuals()->collision(contact, shared);
+                return debug_insensible(i) ? Result::ok
+                    : racers_[i].vehicle->damage_visuals()->collision(contact, shared);
             });
         racer.vehicle->combat()->observe_callbacks([this, i](auto token, bool insert) {
             const RaceCallbackKey key{RaceCallbackKey::Domain::vehicle, i,
@@ -447,7 +511,7 @@ Result RaceSession::restart(std::string& error) {
         racer.vehicle->set_collision_damage_handler([this, i](Vec3 force, Vec3 point) {
             const auto result =
                 apply_vehicle_collision_damage(*racers_[i].vehicle, force, point,
-                                               racers_[i].progress.completed_laps >= options_.laps,
+                                               debug_insensible(i) || racers_[i].progress.completed_laps >= options_.laps,
                                                i == player_index(), difficulty_);
             // Native004211a0 appends type3 after collision-side armor dispatch.
             if (result == Result::ok && i < replay_tracks_.size()) {
@@ -573,6 +637,17 @@ Result RaceSession::advance(float dt, const InputState& input, std::string& erro
     }
     std::vector<VehicleState> previous;
     std::vector<RaceAiObstacle> obstacles;
+    const auto obstacle_view = [&](const RaceParticipant& racer) {
+        const auto& vehicle = *racer.vehicle;
+        const auto& parameters = vehicle.parameters();
+        return RaceAiObstacle{vehicle.state().position, vehicle.state().velocity, footprint(vehicle),
+                               true, racer.progress.current_node,
+                               racer.ai.state().next_route_node < 0
+                                   ? route_.wrap(racer.progress.current_node + 1)
+                                   : racer.ai.state().next_route_node,
+                               parameters.length, parameters.height,
+                               vehicle.state().pitch_degrees, vehicle.equipment().internal_hp};
+    };
     for (auto& racer : racers_) {
         unsigned contacts{};
         for (const auto& owner : racers_)
@@ -593,8 +668,7 @@ Result RaceSession::advance(float dt, const InputState& input, std::string& erro
     }
     for (const auto& r : racers_) {
         previous.push_back(r.vehicle->state());
-        obstacles.push_back({r.vehicle->state().position, r.vehicle->state().velocity,
-                             footprint(*r.vehicle), true});
+        obstacles.push_back(obstacle_view(r));
     }
     std::vector<VehicleControls> prepared(racers_.size());
     std::vector<bool> human_controls(racers_.size());
@@ -646,8 +720,7 @@ Result RaceSession::advance(float dt, const InputState& input, std::string& erro
             r.vehicle->begin_race_update(dt, input);
         else
             r.vehicle->begin_race_update(dt, prepared[i]);
-        obstacles[i] = {r.vehicle->state().position, r.vehicle->state().velocity,
-                        footprint(*r.vehicle), true};
+        obstacles[i] = obstacle_view(r);
     }
     collision_lines_.clear();
     struct PendingContact {
@@ -675,8 +748,8 @@ Result RaceSession::advance(float dt, const InputState& input, std::string& erro
             return;
         float leftover{};
         const VehiclePairDamageContext damage_context{
-            racers_[a].progress.completed_laps >= options_.laps,
-            racers_[b].progress.completed_laps >= options_.laps,
+            debug_insensible(a) || racers_[a].progress.completed_laps >= options_.laps,
+            debug_insensible(b) || racers_[b].progress.completed_laps >= options_.laps,
             a == player_index(),
             b == player_index(),
             difficulty_,
@@ -1019,6 +1092,26 @@ Result RaceSession::combat_commands(std::size_t owner, float dt, const InputStat
     }
     return Result::ok;
 }
+Result RaceSession::debug_fix_car(std::size_t participant) {
+    if (participant >= racers_.size() || replaying())
+        return Result::invalid_argument;
+    auto& vehicle = *racers_[participant].vehicle;
+    if (auto* visuals = vehicle.damage_visuals()) {
+        const auto& parameters = vehicle.parameters();
+        const auto result = visuals->repair(VehicleRepairRegion::all, 1,
+                                             parameters.width, parameters.length);
+        if (result != Result::ok)
+            return result;
+    }
+    auto& health = vehicle.equipment();
+    health.internal_hp = health.maximum_internal_hp;
+    health.armor_hp = health.maximum_armor_hp;
+    health.dying_timer = 0;
+    if (participant < replay_tracks_.size())
+        replay_tracks_[participant].record_event(ReplayHealthEvent{health.internal_hp, health.armor_hp});
+    return Result::ok;
+}
+
 Result RaceSession::apply_combat_damage(std::size_t participant, std::size_t side, float hitpoints,
                                         bool internal, bool impulse, bool yaw,
                                         WeaponProjectileImpulse force, std::string& error,
@@ -1027,7 +1120,7 @@ Result RaceSession::apply_combat_damage(std::size_t participant, std::size_t sid
         return Result::invalid_argument;
     auto& racer = racers_[participant];
     auto& vehicle = *racer.vehicle;
-    VehicleDamagePermission permission{racer.progress.completed_laps >= options_.laps,
+    VehicleDamagePermission permission{debug_insensible(participant) || racer.progress.completed_laps >= options_.laps,
                                        vehicle.equipment().dying_timer != 0, true};
     const auto previous_hp = vehicle.equipment().internal_hp;
     // Native004cf69c snapshots the common weapon damage caller's current health.
@@ -1678,6 +1771,9 @@ RaceDebugSnapshot RaceSession::debug_snapshot(bool include_route_geometry) const
         state.internal_hp = equipment.internal_hp;
         state.maximum_internal_hp = equipment.maximum_internal_hp;
         state.armor_hp = equipment.armor_hp;
+        state.maximum_armor_hp = equipment.maximum_armor_hp;
+        state.insensible = debug_insensible(i);
+        state.repair_available = !replaying();
         state.nitrous_ammo = equipment.nitrous_ammo;
         state.nitrous_timer = equipment.nitrous_timer;
         state.dying_timer = equipment.dying_timer;

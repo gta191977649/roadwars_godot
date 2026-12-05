@@ -16,6 +16,11 @@ func run_test() -> void:
         if host.get_spark_count() > 0:
             found = true
             break
+    var pools = host.find_children("*", "GPUParticles3D", true, false)
+    if pools.is_empty() or pools[0].process_material == null or pools[0].get_draw_pass_mesh(0) == null:
+        push_error("Native particle pool has no process material or draw mesh")
+        quit(1)
+        return
     if not found:
         push_error("Original wall collision did not trigger particles")
         quit(1)

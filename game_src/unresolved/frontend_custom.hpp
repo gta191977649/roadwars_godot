@@ -21,6 +21,8 @@ struct FrontendCustomState {
     std::string screen, variant;
     std::size_t selected{};
     double elapsed{};
+    std::array<float, 2> action_radii{{72, 36}};
+    double action_pulse_elapsed{};
     std::vector<FrontendOptionRow> rows;
     std::vector<FrontendPreviewRacer> racers;
     std::string track{"Dark Forest"}, message;
@@ -29,6 +31,8 @@ struct FrontendCustomState {
     float loading_progress{};
     bool preview_data{true};
 };
+void advance_frontend_action_icons(FrontendCustomState&, std::size_t selected, double elapsed);
+Result load_frontend_summary_records(ResourceStore&, FrontendCustomState&, std::string& error);
 Result frontend_custom_rows(ResourceStore&, std::string_view screen,
                             std::vector<FrontendOptionRow>&, std::string& error,
                             std::string_view variant = {}, std::size_t item_index = 0);

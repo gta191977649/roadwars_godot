@@ -2,12 +2,47 @@
 #include "game_src/unresolved/frontend_dialog.hpp"
 #include "game_src/unresolved/frontend_input_names.hpp"
 #include "game_src/unresolved/frontend_localization.hpp"
+#include "game_src/unresolved/frontend_notice.hpp"
 #include <algorithm>
 #include <charconv>
 #include <cmath>
 #include <map>
 
 namespace roadwars {
+void advance_frontend_action_icons(FrontendCustomState& state, std::size_t selected,
+                                    double elapsed) {
+    if (!std::isfinite(elapsed) || elapsed < 0)
+        return;
+    const auto count = state.screen == "start_race_summary" ? 2u : 1u;
+    selected = std::min(selected, static_cast<std::size_t>(count - 1));
+    const auto before = state.action_radii[selected];
+    const float change = static_cast<float>(400 * elapsed);
+    for (std::size_t i = 0; i < count; ++i)
+        state.action_radii[i] = i == selected ? std::min(72.f, state.action_radii[i] + change)
+                                              : std::max(36.f, state.action_radii[i] - change);
+    state.action_pulse_elapsed += std::max(0.0, elapsed - (72.0 - before) / 400.0);
+}
+Result load_frontend_summary_records(ResourceStore& resources, FrontendCustomState& state,
+                                      std::string& error) {
+    RaceTimeRecords records;
+    const auto result = load_race_time_records(resources, state.track, records);
+    if (result != Result::ok) {
+        error = "Original track time records unavailable: " + state.track;
+        return result;
+    }
+    state.best_lap = format_race_time(records.best_lap.seconds);
+    state.best_time = format_race_time(records.best_total.seconds);
+    for (const auto& [key, record] : {std::pair{"BESTLAP", &records.best_lap},
+                                     std::pair{"BESTTIME", &records.best_total}}) {
+        state.fields.erase(std::string(key) + "_USER");
+        state.fields.erase(std::string(key) + "_CHARACTER");
+        if (record->seconds != 0) {
+            state.fields[std::string(key) + "_USER"] = record->user;
+            state.fields[std::string(key) + "_CHARACTER"] = record->character;
+        }
+    }
+    return Result::ok;
+}
 namespace {
 constexpr std::uint32_t kRed = 0xffff0000, kYellow = 0xffffff00, kWhite = 0xffffffff;
 std::string uppercase(std::string value) { return ResourceStore::canonical(value); }
@@ -84,9 +119,11 @@ float pulse(double time) {
     return static_cast<float>(phase <= .7 ? phase : 1.4 - phase);
 }
 Result action_icon(FrontendCanvas& canvas, std::string_view root, std::string_view label, int x,
-                   int y, bool selected, double elapsed) {
-    const int radius = selected ? 72 : 36;
-    const HudRect rectangle{x - radius, y - radius, radius * 2, radius * 2};
+                   int y, float animated_radius, double pulse_elapsed) {
+    const int radius = static_cast<int>(animated_radius);
+    // 0049a347..0049a3f9: the 256-square surface includes 112 pixels of padding.
+    const int extent = 2 * radius + static_cast<int>(112.0 * radius / 72.0);
+    const HudRect rectangle{x - radius, y - radius, extent, extent};
     FrontendSprite icon;
     auto result =
         canvas.asset(std::string(root) + "/" + std::string(label) + "/16SelectionIcon.bmp", icon);
@@ -95,13 +132,14 @@ Result action_icon(FrontendCanvas& canvas, std::string_view root, std::string_vi
     canvas.sprite(icon, rectangle);
     // 004927c0/004a91f0 bake centered Arial15 at (70,18), scale .7, into the
     // source surface before the selection animation scales that whole surface.
-    const float icon_scale = static_cast<float>(radius * 2) / icon.width;
-    const float label_scale = .7f * icon_scale;
-    canvas.text(FrontendFont::arial, rectangle.x + 70 * icon_scale,
-                rectangle.y + 18 * icon_scale -
-                    canvas.font_height(FrontendFont::arial) * label_scale / 2,
-                label, true, label_scale);
-    return canvas.sprite("Standings/16AlphaIcon.bmp", rectangle, selected ? pulse(elapsed) : .7f);
+    canvas.surface_text(FrontendFont::arial, 70, 18, label, .7f, rectangle,
+                        icon.width, icon.height);
+    // 004e1a88 starts sprite alpha at one; it descends before the recurring 0..0.7 pulse.
+    const float alpha = pulse_elapsed <= 1 ? static_cast<float>(1 - pulse_elapsed)
+                                           : pulse(pulse_elapsed - 1);
+    return canvas.sprite(root == "Start Race Summary" ? "Start Race Summary/16AlphaIcon.bmp"
+                                                       : "Standings/16AlphaIcon.bmp", rectangle,
+                          radius == 72 ? alpha : .7f);
 }
 Result draw_options(FrontendCanvas& canvas, const FrontendCustomState& state) {
     if (state.rows.empty() || state.rows.size() > 20 || state.selected >= state.rows.size())
@@ -222,7 +260,7 @@ Result draw_results(FrontendCanvas& canvas, const FrontendCustomState& state) {
                        state.screen == "race_results" ? "Race Results"
                        : state.screen == "standings"  ? "Standings"
                                                       : "Season Results",
-                       "CONTINUE", 540, 392, true, state.elapsed);
+                       "CONTINUE", 540, 392, state.action_radii[0], state.action_pulse_elapsed);
 }
 Result draw_summary(FrontendCanvas& canvas, const FrontendCustomState& state) {
     if (state.racers.size() > 6)
@@ -231,14 +269,22 @@ Result draw_summary(FrontendCanvas& canvas, const FrontendCustomState& state) {
         canvas.sprite("Tracks/" + state.track + "/16RaceSummaryBackground.bmp", {0, 0, 640, 480});
     if (result != Result::ok)
         return result;
-    canvas.text(FrontendFont::title, 320, 20, uppercase(state.track), true);
-    const auto record_height = canvas.font_height(FrontendFont::body) * .75f;
-    canvas.text(FrontendFont::body, 113, 67, "Best Time", true, .75f, 0xffe05a20, 0xffe05a20);
-    canvas.text(FrontendFont::body, 527, 67, "Best Lap", true, .75f, 0xffe05a20, 0xffe05a20);
-    canvas.text(FrontendFont::body, 113, 67 + record_height, state.best_time, true, .75f,
+    canvas.text(FrontendFont::title, 320, 34, uppercase(state.track), true, 1,
+                kWhite, kWhite, FrontendVerticalAlign::center, 5);
+    canvas.text(FrontendFont::body, 113, 67, "Best Lap", true, 1, 0xffe05a20, 0xffe05a20);
+    canvas.text(FrontendFont::body, 527, 67, "Best Time", true, 1, 0xffe05a20, 0xffe05a20);
+    canvas.text(FrontendFont::body, 113, 87, state.best_lap, true, .75f,
                 0xb2ffffff, 0xb2ffffff);
-    canvas.text(FrontendFont::body, 527, 67 + record_height, state.best_lap, true, .75f, 0xb2ffffff,
+    canvas.text(FrontendFont::body, 527, 87, state.best_time, true, .75f, 0xb2ffffff,
                 0xb2ffffff);
+    for (const auto& [prefix, x] : {std::pair{"BESTLAP", 113.f}, std::pair{"BESTTIME", 527.f}}) {
+        for (const auto& [suffix, y] : {std::pair{"USER", 103.f}, std::pair{"CHARACTER", 118.f}}) {
+            const auto found = state.fields.find(std::string(prefix) + "_" + suffix);
+            if (found != state.fields.end())
+                canvas.text(FrontendFont::body, x, y, found->second, true, .75f,
+                            0xb2ffffff, 0xb2ffffff);
+        }
+    }
     // 00494a1d: paired columns, 55-pixel rows starting at (71,148).
     for (std::size_t i = 0; i < state.racers.size(); ++i) {
         const int x = 71 + static_cast<int>(i % 2) * 290, y = 148 + static_cast<int>(i / 2) * 55;
@@ -248,14 +294,15 @@ Result draw_summary(FrontendCanvas& canvas, const FrontendCustomState& state) {
             portrait);
         if (result != Result::ok)
             return result;
-        canvas.text(FrontendFont::small, static_cast<float>(x + 156), static_cast<float>(y + 2),
+        canvas.text(FrontendFont::cyber14, static_cast<float>(x + 156), static_cast<float>(y + 2),
                     uppercase(state.racers[i].name), true);
         FrontendSprite points;
         result = original_size(canvas, "Start Race Summary/16PointsBox.bmp", x + 46, y + 1, points);
         if (result != Result::ok)
             return result;
         canvas.text(FrontendFont::score, static_cast<float>(x + 46 + points.width / 2),
-                    static_cast<float>(y + 1), std::to_string(state.racers[i].points), true);
+                    static_cast<float>(y + 7), std::to_string(state.racers[i].points), true,
+                    1, kWhite, kWhite, FrontendVerticalAlign::center);
     }
     // Race/lap/weapon state is supplied as rows, never inferred from preview racers.
     for (std::size_t i = 0; i < std::min<std::size_t>(3, state.rows.size()); ++i) {
@@ -267,13 +314,13 @@ Result draw_summary(FrontendCanvas& canvas, const FrontendCustomState& state) {
                         0xb2ffffff);
     }
     preview_label(canvas, state);
-    result = action_icon(canvas, "Start Race Summary", "GARAGE", 98, 392, state.selected == 0,
-                         state.elapsed);
+    result = action_icon(canvas, "Start Race Summary", "GARAGE", 98, 392,
+                         state.action_radii[0], state.action_pulse_elapsed);
     if (result != Result::ok)
         return result;
     if (state.variant != "join")
         result = action_icon(canvas, "Start Race Summary", "START RACE", 540, 392,
-                             state.selected == 1, state.elapsed);
+                             state.action_radii[1], state.action_pulse_elapsed);
     canvas.text(FrontendFont::small, 320, 466, "HIT ESC TO GO BACK", true, 1, 0x64ffffff,
                 0x64ffffff);
     return result;
@@ -377,8 +424,24 @@ Result draw_list(FrontendCanvas& canvas, const FrontendCustomState& state) {
         const auto y = static_cast<float>(90 + static_cast<int>(i) * step);
         canvas.text(FrontendFont::body, 200, y, std::to_string(i + 1) + ".", false, 1,
                     selected ? kRed : kWhite, selected ? kYellow : kWhite);
-        canvas.text(FrontendFont::body, 230, y, row.label, false, 1, selected ? kRed : kWhite,
-                    selected ? kYellow : kWhite);
+        const bool editing = selected && state.fields.contains("EDIT_ROW") &&
+                             state.fields.at("EDIT_ROW") == std::to_string(i);
+        if (editing) {
+            const auto& cursor_text = state.fields.at("EDIT_CURSOR");
+            int x = 230;
+            for (std::size_t letter = 0; letter < row.label.size(); ++letter) {
+                const bool cursor = cursor_text == std::to_string(letter);
+                const auto glyph = row.label[letter] == ' ' && cursor
+                                       ? std::string("~") : row.label.substr(letter, 1);
+                canvas.text(FrontendFont::body, static_cast<float>(x), y, glyph, false, 1,
+                            cursor ? kWhite : kRed, cursor ? kWhite : kYellow);
+                x += canvas.text_width(FrontendFont::body, glyph) + 2;
+            }
+            if (cursor_text == std::to_string(row.label.size()))
+                canvas.text(FrontendFont::body, static_cast<float>(x), y, "~");
+        } else
+            canvas.text(FrontendFont::body, 230, y, row.label, false, 1, selected ? kRed : kWhite,
+                        selected ? kYellow : kWhite);
     }
     if (state.screen == "create_season" && !state.rows.empty()) {
         canvas.text(FrontendFont::small, 320, 434, "PRESS TAB KEY OR BUTTON 3 CHANGE CASE", true, 1,
@@ -390,6 +453,12 @@ Result draw_list(FrontendCanvas& canvas, const FrontendCustomState& state) {
                 0x64ffffff);
     if (state.preview_data)
         canvas.text(FrontendFont::small, 320, 410, "PREVIEW DATA", true, 1, 0xff80ffff, 0xff80ffff);
+    if (!state.message.empty())
+        canvas.text(FrontendFont::small, 320, 410, state.message, true);
+    if (state.fields.contains("SEASON_LOAD_ERROR")) {
+        std::string notice_error;
+        return draw_frontend_notice(canvas, "CANNOT LOAD SEASON", state.message, notice_error);
+    }
     return Result::ok;
 }
 std::string field(const FrontendCustomState& state, const std::string& key,

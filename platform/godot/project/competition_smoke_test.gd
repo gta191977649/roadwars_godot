@@ -93,6 +93,15 @@ func run_test() -> void:
         return
     if not require(not initial.get("auto_drive", true), "Auto Drive must default off"):
         return
+    # Race Debug starts collapsed. Open its disclosure arrow before operating its controls.
+    var disclosure := Vector2(21, 79) * float(host.get_debug_dpi_scale())
+    mouse_motion(disclosure)
+    if not await pump():
+        return
+    for pressed in [true, false]:
+        mouse_button(disclosure, pressed)
+        if not await pump():
+            return
     for index in range(5):
         var position: Vector2 = host.get_race_debug_checkbox_position(index)
         if not require(position.x > 0 and position.y > 0, "Missing race debug checkbox"):

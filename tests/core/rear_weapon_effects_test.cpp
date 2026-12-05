@@ -105,8 +105,9 @@ int main() {
 
     SmokeScreenState smoke;
     SmokeScreenOutput smoke_out;
+    assert(!smoke.particles_empty_c84); // 004fa406 explicitly initializes the latch to zero.
     begin_smoke_screen(smoke);
-    smoke.sound_present_c84 = true;
+    smoke.particles_empty_c84 = true;
     assert(advance_smoke_screen(smoke, 3, smoke_out, error) == Result::ok);
     assert(smoke_out.emit && !smoke_out.deactivate && !smoke_out.remove_callback);
     assert(advance_smoke_screen(smoke, .01f, smoke_out, error) == Result::ok);

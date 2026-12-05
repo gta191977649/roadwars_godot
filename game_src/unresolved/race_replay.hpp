@@ -14,6 +14,7 @@ struct ReplayPose {
     float heading{}, pitch{}, roll{}, steering{}, wheel_spin{};
     bool nitrous{};
     int route_node{};
+    bool update_route{true}; // Native explicit seek does not assign vehicle+4420.
 };
 struct ReplayPoseRecord {
     float time{};
@@ -79,7 +80,7 @@ class RaceReplayTrack {
     std::span<const ReplayEvent> events() const { return events_; }
 
   private:
-    Result apply_pose(float, const ReplayTarget&) const;
+    Result apply_pose(float, const ReplayTarget&, bool seeking = false) const;
     std::deque<ReplayPoseRecord> records_;
     std::vector<ReplayEvent> events_;
     std::size_t capacity_{}, event_cursor_{};

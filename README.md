@@ -35,6 +35,26 @@ To try a race using your configured installation:
 Use arrow keys and Enter in menus; Escape goes back or pauses a race.
 Run with `--diagnostic` for a simple rendering test without original assets.
 
+## Scene presentation and frame pacing
+
+GameHost creates the Presentation subtree at runtime. The portable EntityStateBridge
+publishes model and camera poses. Its Godot adapter creates named model hierarchies,
+mesh and particle nodes, the camera, lights, environment, canvas controls and audio voices.
+Meshes and textures are shared Godot resources. Each simulation step keeps its own audio
+events when multiple steps occur between display frames.
+
+Capture a live race and plot the render-completion intervals with Python and Matplotlib:
+
+```powershell
+python scripts/profile_frames.py --label race60 --drive --seconds 30 --fps-limit 60
+python scripts/plot_frame_pacing.py build/frame_profile_race60.json --warmup 10 --output build/race60.png
+```
+
+The chart includes every measured interval. The summary excludes the specified warmup
+and reports initialization time separately. The capture uses the project's staged extension.
+The ImGui panel records one wall-clock sample per engine frame on both live and manually
+stepped presentation paths.
+
 ## Build and test the portable core
 
 No Godot installation or original assets are needed:
@@ -54,3 +74,35 @@ python scripts/build.py test --preset core
 Original game files are not included; use your own installation. Local AI guides,
 research notes and generated function inventories stay out of version control.
 Research inventory checks run only when their local records are available.
+
+Build configurations (Windows PowerShell):
+
+```powershell
+.\build.ps1 --config Debug
+.\build.ps1 --config Release
+.\build.ps1 --release --run
+.\build.ps1 core --release
+.\build.ps1 test --release --preset core
+```
+
+Debug is the default. A normal Godot build exports exactly `RoadWars-RE.exe` and
+`roadwars_godot.dll` into `bin/Debug` or `bin/Release`. Copy both files into the
+original game directory and launch `RoadWars-RE.exe`; the Godot project pack is
+embedded in the executable. Original assets are not included. Both configurations
+use the standalone release Godot host; Debug/Release selects the native C++ build.
+Matching Godot export templates must be installed or available under
+`build/tools/export_templates/<version>.stable`.
+
+Tests, probes, static libraries and intermediate files stay under `build/`.
+`core` explicitly builds the portable development/test targets. `--debug` enables
+runtime diagnostics independently of the build configuration.
+
+A smaller custom engine template can be built with
+`python scripts/build_template.py --jobs 8`. Once built, normal builds use it
+automatically while retaining the two-file package. See
+[template size and validation](docs/template_size.md) for dependencies and checks.
+
+`build.ps1` automatically builds the size template if it is missing or its
+locked engine revision/profile/binary hash has changed. Use
+`.\build.ps1 --release --rebuild-template` to rerun the template builder.
+Normal builds do not run tests.

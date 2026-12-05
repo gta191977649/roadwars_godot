@@ -1,42 +1,67 @@
 #include "platform/godot/extension/engine_audio_adapter.hpp"
 #include "platform/godot/extension/frame_trace.hpp"
+#include "platform/godot/rendering/entity_state_bridge.hpp"
 #include <cmath>
 #include <cstring>
 #include <godot_cpp/core/memory.hpp>
 #include <godot_cpp/variant/packed_byte_array.hpp>
 #include <stdexcept>
+#include <limits>
 
 namespace roadwars {
 EngineAudioAdapter::EngineAudioAdapter(godot::Node& owner, const WavePcm& sample, bool loop,
                                        std::string_view voice_name, bool spatial)
-    : owner_(owner) {
+    : EngineAudioAdapter(owner, voice_name, spatial) {
+    set_stream(prepare_stream(sample, loop));
+}
+godot::Ref<godot::AudioStreamWAV> EngineAudioAdapter::prepare_stream(
+    const WavePcm& sample, bool loop, std::uint32_t extra_repeats) {
     if (!sample.sample_rate || !sample.frame_count() ||
         (sample.bits_per_sample != 8 && sample.bits_per_sample != 16) ||
         (sample.channels != 1 && sample.channels != 2))
         throw std::runtime_error("Original PCM voice is incomplete");
     FrameStageTimer timer(FrameStage::audio);
-    trace_resource(FrameResource::audio_voice, voice_name);
-    stream_.instantiate();
-    stream_->set_format(sample.bits_per_sample == 16 ? godot::AudioStreamWAV::FORMAT_16_BITS
+    godot::Ref<godot::AudioStreamWAV> stream;
+    stream.instantiate();
+    stream->set_format(sample.bits_per_sample == 16 ? godot::AudioStreamWAV::FORMAT_16_BITS
                                                      : godot::AudioStreamWAV::FORMAT_8_BITS);
-    stream_->set_mix_rate(static_cast<int>(sample.sample_rate));
-    stream_->set_stereo(sample.channels == 2);
+    stream->set_mix_rate(static_cast<int>(sample.sample_rate));
+    stream->set_stereo(sample.channels == 2);
     godot::PackedByteArray data;
-    data.resize(static_cast<std::int64_t>(sample.data.size()));
-    std::memcpy(data.ptrw(), sample.data.data(), sample.data.size());
+    const std::size_t plays = static_cast<std::size_t>(extra_repeats) + 1;
+    if (plays > 33 || sample.frame_count() > std::numeric_limits<int>::max() / plays ||
+        sample.data.size() > std::numeric_limits<std::size_t>::max() / plays)
+        throw std::runtime_error("Unsupported finite original sound repeat count");
+    data.resize(static_cast<int64_t>(sample.data.size() * plays));
+    auto* bytes = data.ptrw();
+    for (std::size_t i = 0; i < plays; ++i)
+        std::memcpy(bytes + i * sample.data.size(), sample.data.data(), sample.data.size());
     if (sample.bits_per_sample == 8)
         for (std::int64_t i = 0; i < data.size(); ++i)
             data[i] ^= 0x80; // WAV unsigned -> Godot signed PCM8.
-    stream_->set_data(data);
-    stream_->set_loop_mode(loop ? godot::AudioStreamWAV::LOOP_FORWARD
+    stream->set_data(data);
+    stream->set_loop_mode(loop ? godot::AudioStreamWAV::LOOP_FORWARD
                                 : godot::AudioStreamWAV::LOOP_DISABLED);
-    stream_->set_loop_begin(0);
-    stream_->set_loop_end(static_cast<int>(sample.frame_count()));
-    sample_frames_ = sample.frame_count();
+    stream->set_loop_begin(0);
+    stream->set_loop_end(static_cast<int>(sample.frame_count() * plays));
+    return stream;
+}
+void EngineAudioAdapter::set_stream(const godot::Ref<godot::AudioStreamWAV>& stream) {
+    if (stream_ == stream)
+        return;
+    stream_ = stream;
+    sample_frames_ = stream->get_loop_end();
+    if (player_)
+        player_->set_stream(stream);
+    else
+        spatial_player_->set_stream(stream);
+}
+EngineAudioAdapter::EngineAudioAdapter(godot::Node& owner, std::string_view voice_name, bool spatial)
+    : owner_(owner) {
+    trace_resource(FrameResource::audio_voice, voice_name);
     if (spatial) {
-        spatial_player_ = memnew(godot::AudioStreamPlayer3D);
-        spatial_player_->set_name(godot::String::utf8(std::string(voice_name).c_str()));
-        spatial_player_->set_stream(stream_);
+        spatial_player_ = GodotEntityStateBridge::attach<godot::AudioStreamPlayer3D>(
+            owner_, godot::String::utf8(voice_name.data(), voice_name.size()));
         spatial_player_->set_max_polyphony(1);
         spatial_player_->set_attenuation_model(
             godot::AudioStreamPlayer3D::ATTENUATION_INVERSE_DISTANCE);
@@ -46,14 +71,11 @@ EngineAudioAdapter::EngineAudioAdapter(godot::Node& owner, const WavePcm& sample
         spatial_player_->set_doppler_tracking(
             godot::AudioStreamPlayer3D::DOPPLER_TRACKING_DISABLED);
         spatial_player_->set_process_mode(godot::Node::PROCESS_MODE_PAUSABLE);
-        owner_.add_child(spatial_player_);
     } else {
-        player_ = memnew(godot::AudioStreamPlayer);
-        player_->set_name(godot::String::utf8(std::string(voice_name).c_str()));
-        player_->set_stream(stream_);
+        player_ = GodotEntityStateBridge::attach<godot::AudioStreamPlayer>(
+            owner_, godot::String::utf8(voice_name.data(), voice_name.size()));
         player_->set_max_polyphony(1);
         player_->set_process_mode(godot::Node::PROCESS_MODE_PAUSABLE);
-        owner_.add_child(player_);
     }
 }
 EngineAudioAdapter::~EngineAudioAdapter() {

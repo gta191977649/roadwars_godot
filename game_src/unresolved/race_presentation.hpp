@@ -1,4 +1,5 @@
 #pragma once
+#include "game_src/core/presentation_metrics.hpp"
 #include "game_src/unresolved/mesh_scene.hpp"
 #include "game_src/unresolved/original_camera.hpp"
 #include "game_src/unresolved/particle_effects.hpp"
@@ -161,9 +162,16 @@ class RacePresentation {
     struct CombatParticleVisual {
         ParticleSystemHandle handle;
         std::size_t capacity{};
-        bool submitted{};
+        bool submitted{}, cleared{};
     };
     std::map<std::array<std::size_t, 5>, CombatParticleVisual> combat_particle_ids_;
+    using ParticleDrawBuffer = std::vector<ParticleDrawState, PresentationAllocator<ParticleDrawState>>;
+    ParticleDrawBuffer particle_scratch_;
+    ParticleDrawBuffer& prepare_particle_states(std::size_t size = 0) {
+        particle_scratch_.clear();
+        particle_scratch_.resize(size);
+        return particle_scratch_;
+    }
     std::string combat_render_status_;
     struct CombatMeshVisual {
         MeshHandle mesh;
@@ -207,10 +215,12 @@ class RacePresentation {
     std::array<Transform, 4> wheel_poses_{};
     float wheel_scale_x_{1};
     MaterialHandle skid_material_;
+    bool skid_marks_visible_{true};
     struct SkidMesh {
         MeshHandle mesh;
         InstanceHandle instance;
         std::uint64_t revision{};
+        bool drawable{};
     };
     std::array<SkidMesh, 20> skid_meshes_{};
 };

@@ -9,6 +9,7 @@
 #include "game_src/unresolved/race_music.hpp"
 #include "game_src/unresolved/race_presentation.hpp"
 #include "game_src/unresolved/race_session.hpp"
+#include "game_src/unresolved/season_rules.hpp"
 #include "game_src/unresolved/tire_audio.hpp"
 #include "game_src/unresolved/title_attract.hpp"
 #include "game_src/unresolved/vehicle_dynamics.hpp"
@@ -22,6 +23,7 @@
 #include "platform/godot/extension/original_weapon_input.hpp"
 #include "platform/godot/extension/sfx_audio_adapter.hpp"
 #include "platform/godot/extension/sound_options_adapter.hpp"
+#include "platform/godot/extension/season_profile_adapter.hpp"
 #include <godot_cpp/classes/audio_listener3d.hpp>
 #include <godot_cpp/classes/camera3d.hpp>
 #include "platform/godot/rendering/server_renderer.hpp"
@@ -41,6 +43,14 @@ class GameHost : public godot::Node, public LoopHooks {
 
   private:
     OriginalWeaponKeys weapon_keys_;
+    std::unique_ptr<SeasonProfileAdapter> season_storage_;
+    std::optional<SeasonProfile> active_season_;
+    std::string active_season_name_;
+    bool season_settled_{};
+    SeasonAiPreferences season_ai_preferences_;
+    std::string season_preference_league_;
+    std::shared_ptr<SeasonFactoryState> season_factories_;
+    void finish_season_race();
     std::optional<int> diagnostic_replay_seconds_;
     int rear_camera_scan_{-1};
     std::optional<CameraView> camera_before_look_back_;
@@ -128,6 +138,7 @@ class GameHost : public godot::Node, public LoopHooks {
     bool test_interpolation_history() const;
     bool test_graphics_quality() const;
     godot::Dictionary get_graphics_state() const;
+    godot::Dictionary classic_graphics_debug(godot::Dictionary values);
     bool graphics_test_apply(godot::Dictionary values, bool save);
     int get_particle_count() const;
     int get_spark_count() const;
@@ -136,6 +147,7 @@ class GameHost : public godot::Node, public LoopHooks {
     void set_skid_marks_visible(bool);
     void set_particles_visible(bool visible);
     bool competition_test_step(double delta, bool autopilot);
+    bool profile_competition_step(double delta, bool autopilot, int slot, bool nitrous);
     bool competition_weapon_test_step(double delta, int slot, bool nitrous);
     godot::Dictionary get_competition_state() const;
     godot::Vector2 get_race_debug_checkbox_position(int index) const;
@@ -155,6 +167,7 @@ class GameHost : public godot::Node, public LoopHooks {
     std::unique_ptr<ServerRenderer> renderer_;
     std::unique_ptr<GraphicsSettingsAdapter> graphics_;
     void configure_graphics_resources();
+    void apply_track_quality();
     std::unique_ptr<Runtime> runtime_;
     std::unique_ptr<GameEntry> entry_;
     std::unique_ptr<MenuFrontend> menu_, pause_menu_;
@@ -230,7 +243,6 @@ class GameHost : public godot::Node, public LoopHooks {
     TireAudioResources tire_audio_resources_;
     CollisionAudioResources collision_audio_resources_;
     std::unique_ptr<SfxAudioAdapter> sfx_audio_adapter_;
-    std::string tire_sample_path_;
     int tire_sound_starts_{};
     int crash_sound_starts_{};
     EngineAudio engine_audio_;

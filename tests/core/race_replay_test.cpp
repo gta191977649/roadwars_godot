@@ -72,6 +72,39 @@ int main() {
     //0049e232's absolute configured-duration guard leaves the prior pose unchanged.
     assert(displayed.position.x == 5);
     track.end();
+    // Explicit seek0049da23 copies the selected sample's discrete state. Continuous
+    // playback0049e232 instead uses the previous sample and the next route node.
+    assert(track.configure(10) == Result::ok);
+    pose = {};
+    pose.steering = 1.25f;
+    pose.wheel_spin = 11.25f;
+    pose.route_node = 7;
+    assert(track.record(.125f, pose) == Result::ok);
+    pose.steering = 4.25f;
+    pose.wheel_spin = 14.25f;
+    pose.nitrous = true;
+    pose.route_node = 8;
+    pose.pitch = -15;
+    assert(track.record(.125f, pose) == Result::ok);
+    const float middle_sample = track.last_time();
+    assert(track.record_event(ReplayHealthEvent{25, {1, 2, 3, 4}}));
+    pose.steering = 8.25f;
+    pose.wheel_spin = 18.25f;
+    pose.nitrous = false;
+    pose.route_node = 9;
+    assert(track.record(.125f, pose) == Result::ok);
+    assert(track.begin(target) == Result::ok);
+    assert(!displayed.update_route && displayed.route_node == 7);
+    assert(track.seek(middle_sample, target) == Result::ok);
+    assert(displayed.steering == 4.2f && displayed.wheel_spin == 14.2f && displayed.nitrous);
+    assert(displayed.pitch == 345 && !displayed.update_route);
+    assert(track.seek(track.first_time(), target) == Result::ok);
+    assert(track.advance(middle_sample - track.first_time(), target) == Result::ok);
+    assert(displayed.steering == 4.2f && displayed.wheel_spin == 14.2f && displayed.nitrous);
+    assert(displayed.route_node == 9 && displayed.update_route && displayed.pitch == -15);
+    assert(track.seek(track.last_time(), target) == Result::ok);
+    assert(displayed.steering == 8.2f && displayed.wheel_spin == 18.2f && !displayed.nitrous);
+    track.end();
     ReplayTarget missing;
     assert(track.begin(missing) == Result::unavailable && !track.playing());
     target.event = [](const ReplayEvent&, ReplayEventMode) { return Result::unavailable; };

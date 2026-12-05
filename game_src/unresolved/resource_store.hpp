@@ -13,6 +13,8 @@ class ResourceStore {
     explicit ResourceStore(ResourceReader& reader) : reader_(reader) {}
     Result open();
     Result read(std::string_view path, std::vector<std::byte>& output);
+    // Loose installation files only, for original fopen-based source probes.
+    Result read_loose(std::string_view path, std::vector<std::byte>& output);
     static std::string canonical(std::string_view path);
     const std::map<std::string, ArchiveEntry>& entries() const { return entries_; }
     // Modern user settings overlay, applied after decoding the original configuration.

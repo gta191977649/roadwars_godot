@@ -1,5 +1,7 @@
 #include "game_src/unresolved/menu_frontend.hpp"
 #include "game_src/unresolved/title_attract.hpp"
+#include "game_src/unresolved/season_rules.hpp"
+#include "game_src/unresolved/frontend_dialog.hpp"
 #include <algorithm>
 #include <cassert>
 #include <cmath>
@@ -435,11 +437,11 @@ void graphics_menu_tests() {
     MenuFrontend menu(resources, renderer, &host);
     std::string error;
     assert(menu.start(error, "graphics") == Result::ok);
-    assert(menu.option_rows()[0].label == "DISPLAY" && menu.option_rows()[1].label == "RESOLUTION");
+    assert(menu.option_rows()[0].values[0] == "ORIGINAL (ACTIVE)");
     host.live.width = 1100;
     host.live.height = 700;
     advance_checked(menu, 0);
-    assert(menu.option_rows()[1].values[0] == "1100 X 700");
+
     const auto press = [&](std::string_view id, bool right = false) {
         const auto rows = menu.option_rows();
         const auto it =
@@ -459,58 +461,97 @@ void graphics_menu_tests() {
         advance_checked(menu, 0, input);
         advance_checked(menu, 0);
     };
+    FrontendCanvas measure(resources, renderer);
+    assert(measure.load(error) == Result::ok);
+    const int step = measure.font_height(FrontendFont::body) + 5;
+    FrontendInput pointer;
+    pointer.pointer_accept = true;
+    pointer.pointer_x = 615;
+    pointer.pointer_y = 240 - static_cast<int>(menu.option_rows().size()) * step / 2 + step / 2;
+    advance_checked(menu, 0, pointer);
+    advance_checked(menu, 0);
+    assert(menu.option_rows()[0].values[0] == "ENHANCED");
+    const auto key = [&](FrontendInput input) {
+        advance_checked(menu, 0, input);
+        advance_checked(menu, 0);
+    };
+    const auto escape = [&] { key({.back = true}); };
+    const auto yes = [&] {
+        key({.left = true});
+        key({.accept = true});
+    };
+    const auto reopen = [&] {
+        assert(menu.screen() == "main_menu");
+        assert(menu.start(error, "graphics") == Result::ok);
+    };
+    escape();
+    assert(menu.screen() == "graphics" && host.live.pipeline == GraphicsPipeline::original);
+    escape(); // Cancel the question and keep the draft.
+    assert(menu.option_rows()[0].values[0] == "ENHANCED");
+    escape();
+    key({.accept = true}); // Default NO discards the pipeline-only edit.
+    assert(host.saves == 0);
+    reopen();
+    assert(menu.option_rows()[0].values[0] == "ORIGINAL (ACTIVE)");
+    press("page", true);
+    press("page", true);
+    escape(); // Returning to the saved value leaves without a prompt.
+    reopen();
+    press("page", true);
+    press("preset", true);
+    press("shafts", true);
+    assert(menu.option_rows()[1].values[0] == "CUSTOM");
+    press("fog", true);
+    assert(menu.option_rows()[1].values[0] == "CUSTOM");
+    press("back");
+    yes();
+    assert(host.saved.pipeline == GraphicsPipeline::enhanced && host.saved.enhanced.fog == 0 &&
+           host.saved.enhanced.shafts == 0 && host.saved.enhanced.glow == 2);
+    reopen();
+    assert(menu.option_rows()[0].values[0] == "ENHANCED (ACTIVE)");
+    press("page", true);
+    escape();
+    yes();
+    assert(host.saved.pipeline == GraphicsPipeline::original && host.saved.enhanced.shadows == 2);
+    reopen();
+    host.saves = 0;
+    press("display");
+    assert(menu.option_rows()[1].values[0] == "1100 X 700");
     press("window_mode", true);
     press("vsync", true);
-    assert(host.live.vsync && host.saves == 0); // Draft edits do not change the host.
-    press("apply");
+    press("back");
+    escape();
+    assert(host.live.vsync && host.saves == 0);
+    yes();
     assert(!host.live.vsync && host.saves == 0);
     assert(menu.option_rows().front().id == "confirm");
     advance_checked(menu, 16);
     assert(host.live.vsync && host.saves == 0);
+    press("display");
     press("window_mode", true);
     press("vsync", true);
-    press("apply");
+    press("back");
+    escape();
+    yes();
     press("confirm");
     assert(!host.saved.vsync && host.saves == 1);
-    press("page", true);
+    reopen();
     press("chrome_mapping", true);
     assert(host.saved.chrome_mapping);
-    press("apply");
+    escape();
+    yes();
     assert(!host.saved.chrome_mapping && host.saves == 2);
-    press("page", true);
+    reopen();
+    press("display");
     press("backend", true);
     press("backend", true);
-    press("apply");
+    press("back");
+    escape();
+    yes();
     assert(host.saved.backend == RenderingBackend::opengl);
+    reopen();
     press("restart");
     assert(host.restarts == 1 && menu.quit_requested());
-    press("defaults");
-    press("back");
-    assert(menu.option_rows().front().id == "monitor"); // Modal retains the options underneath.
-    FrontendInput escape;
-    escape.back = true;
-    advance_checked(menu, 0, escape); // Cancel the question and keep editing.
-    advance_checked(menu, 0);
-    press("back");
-    FrontendInput no;
-    no.accept = true; // Default NO discards draft changes without saving.
-    const auto saves = host.saves;
-    advance_checked(menu, 0, no);
-    assert(host.saves == saves);
-    assert(menu.screen() == "main_menu");
-    assert(menu.start(error, "graphics") == Result::ok);
-    press("page", true);
-    press("chrome_mapping", true);
-    const auto candidate = !host.saved.chrome_mapping;
-    press("back");
-    FrontendInput yes;
-    yes.left = true;
-    advance_checked(menu, 0, yes);
-    advance_checked(menu, 0);
-    yes = {};
-    yes.accept = true;
-    advance_checked(menu, 0, yes);
-    assert(menu.screen() == "main_menu" && host.saved.chrome_mapping == candidate);
     MenuFrontend unavailable(resources, renderer);
     assert(unavailable.start(error, "graphics") == Result::ok);
     assert(unavailable.option_rows().front().id == "unavailable");
@@ -531,7 +572,219 @@ void restart_lifetime_test() {
     assert(renderer.textures == 0 && renderer.frame.empty());
 }
 } // namespace
+void season_list_tests() {
+    struct Host final : SeasonProfileHost {
+        std::vector<std::string> names{"SAVED"};
+        int reads{}, erases{};
+        bool decode_valid{};
+        Result list_seasons(std::vector<std::string>& out, std::string&) override {
+            out = names;
+            return Result::ok;
+        }
+        Result read_season(std::string_view, SeasonProfile& profile, std::string& error) override {
+            ++reads;
+            if (decode_valid) {
+                profile = {};
+                profile.league = "MISSING LEAGUE";
+                profile.total_races = 1;
+                profile.racers[0].character = "Animal";
+                return Result::ok;
+            }
+            error = "MALFORMED PROFILE";
+            return Result::invalid_argument;
+        }
+        Result write_season(std::string_view, const SeasonProfile&, std::string&) override {
+            return Result::ok;
+        }
+        Result erase_season(std::string_view name, std::string&) override {
+            ++erases;
+            std::erase(names, name);
+            return Result::ok;
+        }
+    } host;
+    MemoryReader reader;
+    reader.overrides["Screens/Select Season Race Type/Data.ini"] =
+        MemoryReader::config(2, "SEASON RACE", true, {"NEW SEASON", "LOAD SEASON"});
+    for (const auto page : {"Create Season", "Load Season"})
+        reader.overrides["Screens/" + std::string(page) + "/Data.ini"] =
+            MemoryReader::config(0, page, true, {});
+    ResourceStore store(reader);
+    TestRenderer renderer;
+    MenuFrontend menu(store, renderer);
+    menu.set_season_profile_host(&host);
+    std::string error;
+    assert(menu.start(error, "main_menu") == Result::ok);
+    const auto press = [&](FrontendInput input) {
+        advance_checked(menu, 0);
+        advance_checked(menu, .31, input);
+    };
+    FrontendInput right, accept, back, up, remove, left;
+    right.right = accept.accept = back.back = up.up = remove.delete_key = left.left = true;
+    press(right);
+    press(right);
+    press(accept);
+    assert(menu.screen() == "season_type" && menu.assertion_message().empty());
+    press(accept);
+    assert(menu.screen() == "create_season" && menu.option_rows().size() == 2);
+    assert(menu.selected() == 1);
+    FrontendInput text;
+    text.text = "my/(_)season";
+    press(text);
+    assert(menu.option_rows()[1].label == "myseason");
+    FrontendInput cycle;
+    cycle.change_case = true;
+    press(cycle);
+    assert(menu.option_rows()[1].label == "myseasonA");
+    press(remove);
+    assert(menu.option_rows()[1].label == "myseason");
+    FrontendInput backspace;
+    backspace.backspace = true;
+    press(backspace);
+    assert(menu.option_rows()[1].label == "myseason");
+    press(backspace);
+    assert(menu.option_rows()[1].label == "myseaso");
+    press(accept);
+    assert(menu.screen() == "select_character");
+    press(back);
+    assert(menu.screen() == "create_season");
+    press(up);
+    press(accept);
+    assert(menu.screen() == "create_season"); // Existing rows are delete-only here.
+    press(remove);
+    assert(menu.screen() == "dialog" && host.erases == 0);
+    press(accept); // No is selected by default.
+    assert(menu.screen() == "create_season" && host.erases == 0);
+    press(up);
+    press(remove);
+    press(left);
+    press(accept);
+    assert(menu.screen() == "create_season" && host.erases == 1 && host.names.empty());
+    press(back);
+    press(right);
+    press(accept);
+    assert(menu.screen() == "load_season" && menu.option_rows().empty());
+    press(accept);
+    assert(menu.screen() == "load_season" && host.reads == 0);
+    press(back);
+    host.names = {"BROKEN"};
+    press(right);
+    press(accept);
+    assert(menu.screen() == "load_season");
+    press(accept);
+    assert(menu.screen() == "load_season" && host.reads == 1);
+    assert(menu.action() == "season_load_error:MALFORMED PROFILE");
+    const auto error_quads = renderer.frame.size();
+    press(up);
+    assert(host.reads == 1 && menu.action() == "season_load_error:MALFORMED PROFILE");
+    press(accept); // Dismiss the error; do not retry or leave the list.
+    assert(menu.screen() == "load_season" && host.reads == 1 && menu.action().empty());
+    assert(renderer.frame.size() < error_quads);
+    press(accept); // A deliberate second activation retries the selected profile.
+    assert(host.reads == 2 && menu.action() == "season_load_error:MALFORMED PROFILE");
+    press(back);
+    assert(menu.screen() == "load_season" && menu.action().empty());
+    host.decode_valid = true;
+    press(accept);
+    assert(menu.screen() == "load_season" && host.reads == 3 && !menu.race_requested());
+    assert(menu.action().starts_with("season_load_error:"));
+}
+void assertion_notice_test() {
+    MemoryReader reader;
+    ResourceStore resources(reader);
+    TestRenderer renderer;
+    MenuFrontend menu(resources, renderer);
+    std::string error;
+    assert(menu.start(error, "main_menu") == Result::ok);
+    FrontendInput right, accept;
+    right.right = true;
+    accept.accept = true;
+    const auto press = [&](const FrontendInput& input) {
+        advance_checked(menu, 0);
+        advance_checked(menu, .31, input);
+    };
+    press(right);
+    press(right);
+    press(accept);
+    assert(menu.assertion_message() == "SEASON RACE");
+    assert(std::any_of(renderer.frame.begin(), renderer.frame.end(), [](const auto& quad) {
+        return quad.colors[0][3] == 1.f;
+    }));
+    FrontendInput pointer;
+    pointer.pointer_accept = true;
+    pointer.pointer_x = 320;
+    pointer.pointer_y = 315;
+    press(pointer); // The previous rectangular assertion button is not a notice button.
+    assert(menu.assertion_message() == "SEASON RACE");
+    {
+        FrontendCanvas measurement(resources, renderer);
+        FrontendDialogLayout layout;
+        assert(frontend_dialog_layout(measurement, true, layout) == Result::ok);
+        pointer.pointer_x = static_cast<float>(layout.button_centers[0][0]);
+        pointer.pointer_y = static_cast<float>(layout.button_centers[0][1]);
+    }
+    press(pointer);
+    assert(menu.assertion_message().empty() && menu.screen() == "main_menu");
+}
+void completed_season_input_test(ResourceReader& reader) {
+    struct Host final : SeasonProfileHost {
+        SeasonProfile profile;
+        int reads{}, writes{};
+        Result list_seasons(std::vector<std::string>& names, std::string&) override {
+            names = {"COMPLETED"};
+            return Result::ok;
+        }
+        Result read_season(std::string_view, SeasonProfile& output, std::string&) override {
+            ++reads;
+            output = profile;
+            return Result::ok;
+        }
+        Result write_season(std::string_view, const SeasonProfile&, std::string&) override {
+            ++writes;
+            return Result::ok;
+        }
+        Result erase_season(std::string_view, std::string&) override {
+            assert(false);
+            return Result::unavailable;
+        }
+    } host;
+    ResourceStore resources(reader);
+    assert(resources.open() == Result::ok);
+    std::string error;
+    std::uint32_t seed = 1;
+    assert(initialize_season(resources, host.profile, "ANIMAL", "AMATEUR", seed, error) ==
+           Result::ok);
+    host.profile.completed_races = host.profile.total_races;
+    TestRenderer renderer;
+    MenuFrontend menu(resources, renderer);
+    menu.set_season_profile_host(&host);
+    assert(menu.start(error, "main_menu") == Result::ok);
+    FrontendInput right, accept;
+    right.right = true;
+    accept.accept = accept.any_key = true; // Native keyboard events set both fields.
+    const auto press = [&](const FrontendInput& input) {
+        advance_checked(menu, 0);
+        advance_checked(menu, .31, input);
+    };
+    press(right);
+    press(right);
+    press(accept);
+    press(right);
+    press(accept);
+    assert(menu.screen() == "load_season");
+    advance_checked(menu, 0);
+    advance_checked(menu, 1.0 / 60, accept);
+    for (int frame = 0; frame < 60; ++frame)
+        advance_checked(menu, 1.0 / 60, accept);
+    advance_checked(menu, 1.0 / 60);
+    assert(menu.screen() == "select_league" && host.reads == 1 && host.writes == 0);
+    assert(menu.race_request().season_profile->completed_races == host.profile.total_races);
+    press(accept); // A separate press may deliberately enter the next league.
+    assert(menu.screen() == "start_race_summary" && host.writes == 1);
+    assert(menu.race_request().season_profile->completed_races == 0);
+}
 int main(int argc, char** argv) {
+    assertion_notice_test();
+    season_list_tests();
     sound_options_tests();
     startup_timing_tests();
     input_animation_tests();
@@ -575,6 +828,7 @@ int main(int argc, char** argv) {
     assert(renderer.textures == 0 && renderer.frame.empty());
     if (argc > 1) {
         DirectoryReader original(argv[1]);
+        completed_season_input_test(original);
         ResourceStore store(original);
         assert(store.open() == Result::ok);
         MenuFrontend menu(store, renderer);
@@ -636,8 +890,13 @@ int main(int argc, char** argv) {
         menu.advance(0, {}, error);
         FrontendInput close;
         close.pointer_accept = true;
-        close.pointer_x = 320;
-        close.pointer_y = 315;
+        {
+            FrontendCanvas measurement(store, renderer);
+            FrontendDialogLayout layout;
+            assert(frontend_dialog_layout(measurement, true, layout) == Result::ok);
+            close.pointer_x = static_cast<float>(layout.button_centers[0][0]);
+            close.pointer_y = static_cast<float>(layout.button_centers[0][1]);
+        }
         assert(menu.advance(0, close, error) == Result::ok && menu.assertion_message().empty());
         assert(menu.start(error, "main_menu") == Result::ok);
         assert(menu.menu_music_requested());

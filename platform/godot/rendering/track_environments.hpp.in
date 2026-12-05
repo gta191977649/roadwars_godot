@@ -1,0 +1,2 @@
+#pragma once
+namespace roadwars { inline constexpr char kTrackEnvironments[] = R"RWCFG(@RW_TRACK_ENVIRONMENTS@)RWCFG"; }

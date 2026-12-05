@@ -125,6 +125,10 @@ void DebugOverlay::draw_race_debug(float width, float height) {
     ImGui::SetNextWindowSize(
         ImVec2(std::max(200.0f, std::min(370 * scale_, width - 24 * scale_)), 0),
         ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSizeConstraints(ImVec2(180 * scale_, 0),
+        ImVec2(std::max(180.f * scale_, width - 24 * scale_),
+               std::max(100.f * scale_, height - 82 * scale_)));
+    ImGui::SetNextWindowCollapsed(true, ImGuiCond_FirstUseEver);
     if (ImGui::Begin("Race Debug", nullptr, ImGuiWindowFlags_NoSavedSettings)) {
         const auto record_track = [&] {
             const auto low = ImGui::GetItemRectMin(), high = ImGui::GetItemRectMax();
@@ -189,6 +193,59 @@ void DebugOverlay::draw_race_debug(float width, float height) {
         }
         ImGui::TextWrapped("Route: cyan  Branch: magenta  Checkpoint: yellow  Collision: red");
         ImGui::TextDisabled("` / F8: UI/game focus. Speed values: m/s.");
+        if (ImGui::CollapsingHeader("Vehicle damage", ImGuiTreeNodeFlags_DefaultOpen)) {
+            const int participant = options.selected_ai < 0 ? race.participant_count - 1
+                                                            : options.selected_ai;
+            const auto item = std::find_if(race.equipment.begin(), race.equipment.end(),
+                [&](const auto& value) { return value.participant == participant; });
+            if (item != race.equipment.end()) {
+                ImGui::Text("%s", item->character.c_str());
+                const auto origin = ImGui::GetCursorScreenPos();
+                auto* draw = ImGui::GetWindowDrawList();
+                const auto point = [&](float x, float y) {
+                    return ImVec2(origin.x + x * scale_, origin.y + y * scale_);
+                };
+                const auto region = [&](float x, float y, float w, float h,
+                                        float hp, float maximum) {
+                    const float fraction = maximum > 0 ? std::clamp(hp / maximum, 0.f, 1.f) : 0.f;
+                    const auto color = maximum > 0
+                        ? ImGui::ColorConvertFloat4ToU32(ImVec4(1 - fraction, fraction, .15f, 1))
+                        : IM_COL32(85, 85, 85, 255);
+                    draw->AddRectFilled(point(x, y), point(x + w, y + h), color, 4 * scale_);
+                    draw->AddRect(point(x, y), point(x + w, y + h), IM_COL32(220, 220, 220, 255), 4 * scale_);
+                };
+                // Top-down schematic: front points upward; sides follow the vehicle.
+                for (float y : {42.f, 116.f}) {
+                    draw->AddRectFilled(point(41, y), point(52, y + 23), IM_COL32(40, 40, 40, 255));
+                    draw->AddRectFilled(point(148, y), point(159, y + 23), IM_COL32(40, 40, 40, 255));
+                }
+                region(69, 24, 62, 15, item->armor_hp[0], item->maximum_armor_hp[0]);
+                region(135, 43, 13, 96, item->armor_hp[1], item->maximum_armor_hp[1]);
+                region(69, 143, 62, 15, item->armor_hp[2], item->maximum_armor_hp[2]);
+                region(52, 43, 13, 96, item->armor_hp[3], item->maximum_armor_hp[3]);
+                region(69, 43, 62, 96, item->internal_hp, item->maximum_internal_hp);
+                draw->AddText(point(80, 3), ImGui::GetColorU32(ImGuiCol_Text), "Front");
+                draw->AddText(point(80, 164), ImGui::GetColorU32(ImGuiCol_Text), "Rear");
+                draw->AddText(point(17, 82), ImGui::GetColorU32(ImGuiCol_Text), "L");
+                draw->AddText(point(169, 82), ImGui::GetColorU32(ImGuiCol_Text), "R");
+                ImGui::Dummy(ImVec2(195 * scale_, 187 * scale_));
+                ImGui::Text("Body: %.1f / %.1f", item->internal_hp, item->maximum_internal_hp);
+                constexpr const char* names[]{"Front", "Right", "Rear", "Left"};
+                for (std::size_t i = 0; i < 4; ++i)
+                    ImGui::Text("%s: %.1f / %.1f", names[i], item->armor_hp[i], item->maximum_armor_hp[i]);
+                ImGui::BeginDisabled(!item->repair_available);
+                if (ImGui::Button("Fix car"))
+                    options.requested_repair = participant;
+                ImGui::EndDisabled();
+                ImGui::SameLine();
+                bool enabled = item->insensible;
+                if (ImGui::Checkbox("insensible", &enabled)) {
+                    options.requested_insensible = participant;
+                    options.insensible_value = enabled;
+                }
+                ImGui::TextDisabled("Green: healthy  Red: damaged  Gray: no armor");
+            }
+        }
         if (ImGui::CollapsingHeader("Selected equipment"))
             for (const auto& item : race.equipment) {
                 ImGui::PushID(item.participant);
@@ -242,6 +299,7 @@ void DebugOverlay::draw_race_debug(float width, float height) {
         ImGui::SetNextWindowSize(
             ImVec2(std::max(200.0f, width - x - 12 * scale_), std::min(300 * scale_, height * .7f)),
             ImGuiCond_FirstUseEver);
+        ImGui::SetNextWindowCollapsed(true, ImGuiCond_FirstUseEver);
         if (ImGui::Begin("AI States", nullptr, ImGuiWindowFlags_NoSavedSettings)) {
             constexpr const char* columns[]{
                 "AI",     "Character", "State",      "Substate", "Lap",      "Rank",  "Node",
@@ -502,7 +560,7 @@ DebugOverlay::~DebugOverlay() {
 }
 void DebugOverlay::current() const { ImGui::SetCurrentContext(context_); }
 ImDrawData* DebugOverlay::frame(float width, float height, float delta, float dpi,
-                                std::uint64_t, bool interactive) {
+                                std::uint64_t, bool interactive, ClassicGraphics* graphics) {
     current();
     auto& io = ImGui::GetIO();
     // A high-DPI desktop can host a small pixel viewport. Keep the tools usable
@@ -551,17 +609,20 @@ ImDrawData* DebugOverlay::frame(float width, float height, float delta, float dp
     ImGui::SetNextWindowBgAlpha(0.78f);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(6 * scale_, 4 * scale_));
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(4 * scale_, 2 * scale_));
-    ImGui::Begin("Render profile", nullptr,
-                 ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
-                     ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoSavedSettings |
+    ImGui::SetNextWindowCollapsed(false, ImGuiCond_FirstUseEver);
+    const bool profile_open = ImGui::Begin("Render profile", nullptr,
+                 ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings |
                      ImGuiWindowFlags_NoFocusOnAppearing);
+    if (profile_open) {
     const float target_ms = refresh_hz_ > 0 ? 1000.0f / refresh_hz_ : 0;
     const auto timing = frame_timing_.summary(target_ms);
     const float latest_ms = frame_timing_.count()
         ? frame_timing_.data()[(frame_timing_.offset() + frame_timing_.count() - 1) %
                                FrameTiming::kCapacity] : 0;
-    ImGui::Text("%.0f FPS   %.2f ms", timing.mean > 0 ? 1000.0f / timing.mean : 0,
-                latest_ms);
+    if (timing.count)
+        ImGui::Text("%.1f FPS   %.2f ms", timing.fps(), latest_ms);
+    else
+        ImGui::TextUnformatted("-- FPS");
     const float ceiling = std::max({33.333f, target_ms * 2, timing.maximum * 1.1f});
     ImGui::Dummy(ImVec2(250 * scale_, 36 * scale_));
     const auto graph_min = ImGui::GetItemRectMin();
@@ -591,6 +652,7 @@ ImDrawData* DebugOverlay::frame(float width, float height, float delta, float dp
                                             IM_COL32(90, 220, 140, 255));
     }
     ImGui::Text("P99 %.2f   Max %.2f ms", timing.p99, timing.maximum);
+    }
     ImGui::End();
     ImGui::PopStyleVar(2);
     ImGui::SetNextWindowPos(ImVec2(12 * scale_, 12 * scale_), ImGuiCond_FirstUseEver);
@@ -601,11 +663,55 @@ ImDrawData* DebugOverlay::frame(float width, float height, float delta, float dp
                             width - ImGui::CalcTextSize("Frame time   999.99 ms").x - 60 * scale_)),
                std::min(380 * scale_, height - 24 * scale_)),
         ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowCollapsed(true, ImGuiCond_FirstUseEver);
     if (collapse_requested_) {
         ImGui::SetNextWindowCollapsed(collapse_value_, ImGuiCond_Always);
         collapse_requested_ = false;
     }
     console_->Draw();
+    if (graphics && !graphics->track.empty()) {
+        auto& g = *graphics;
+        ImGui::SetNextWindowCollapsed(true, ImGuiCond_FirstUseEver);
+        ImGui::SetNextWindowSize(ImVec2(330 * scale_, 430 * scale_), ImGuiCond_FirstUseEver);
+        if (ImGui::Begin("Enhanced Graphics")) {
+            ImGui::TextUnformatted(g.track.c_str());
+            if (ImGui::Checkbox("Enhanced rendering", &g.enhanced)) {
+                g.view = 0;
+                g.changed = true;
+            }
+            const char* views[] = {"Final composition", "Original rendering", "Albedo only",
+                "Geometric normals", "Direct lighting", "Indirect lighting", "Shadow cascades",
+                "Ambient occlusion"};
+            if (ImGui::Combo("View", &g.view, views, 8)) {
+                g.enhanced = g.view != 1;
+                g.changed = true;
+            }
+            for (auto field : kClassicSwitches)
+                g.changed |= ImGui::Checkbox(field.label, &(g.*field.member));
+            const char* filters[] = {"Trilinear", "2x", "4x", "8x", "16x"};
+            g.changed |= ImGui::Combo("Anisotropic filtering", &g.filtering, filters, 5);
+            if (ImGui::CollapsingHeader("Track environment")) {
+                for (auto field : kClassicColours)
+                    g.changed |= ImGui::ColorEdit3(field.key, (g.*field.member).data());
+                for (auto field : kClassicParameters)
+                    g.changed |= ImGui::SliderFloat(field.key, &(g.*field.member),
+                                                    field.low, field.high, "%.4f");
+                const int resolutions[] = {512, 1024, 2048, 4096, 8192};
+                if (ImGui::BeginCombo("Shadow resolution", std::to_string(g.shadow_resolution).c_str())) {
+                    for (int n : resolutions)
+                        if (ImGui::Selectable(std::to_string(n).c_str(), n == g.shadow_resolution)) {
+                            g.shadow_resolution = n;
+                            g.changed = true;
+                        }
+                    ImGui::EndCombo();
+                }
+                g.changed |= ImGui::SliderInt("AO quality", &g.ao_quality, 0, 4);
+            }
+            if (ImGui::Button("Save track profile")) g.save = true;
+            if (!g.status.empty()) ImGui::TextUnformatted(g.status.c_str());
+        }
+        ImGui::End();
+    }
     draw_race_debug(width, height);
     if (auto profile = ImGui::FindWindowByName("Render profile"))
         ImGui::BringWindowToDisplayFront(profile);

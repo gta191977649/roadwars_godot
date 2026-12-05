@@ -58,7 +58,7 @@ def run(command):
 
 def build_inputs(preset):
     paths = ['CMakePresets.json', 'scripts/dependencies.lock.json']
-    if preset == 'godot':
+    if preset.startswith('godot'):
         paths.append('platform/godot/build_profile.json')
     return [ROOT / path for path in paths if (ROOT / path).is_file()]
 
@@ -153,8 +153,8 @@ def configure_build(preset):
         home = values.get('CMAKE_HOME_DIRECTORY', '')
         valid = (Path(home).resolve() == ROOT.resolve() and
                  values.get('CMAKE_GENERATOR') == 'Ninja' and
-                 values.get('CMAKE_BUILD_TYPE') == 'Debug' and
-                 values.get('ROADWARS_BUILD_GODOT') == ('ON' if preset == 'godot' else 'OFF'))
+                 values.get('CMAKE_BUILD_TYPE') == ('Release' if preset.endswith('-release') else 'Debug') and
+                 values.get('ROADWARS_BUILD_GODOT') == ('ON' if preset.startswith('godot') else 'OFF'))
     if valid and stamp.is_file():
         try:
             valid = json.loads(stamp.read_text()) == signatures
@@ -174,7 +174,7 @@ def configure_build(preset):
 
 
 def build_target(preset, jobs, clean=False):
-    if preset == 'godot' and not (ROOT / 'platform/godot/third_party/godot-cpp/.roadwars_commit').is_file():
+    if preset.startswith('godot') and not (ROOT / 'platform/godot/third_party/godot-cpp/.roadwars_commit').is_file():
         raise ValueError('Missing godot-cpp. Run python scripts/build.py deps first')
     with build_lock(preset):
         configure_build(preset)
@@ -223,9 +223,19 @@ def ai_count(value):
     return count
 
 
+def export_package(configuration, jobs):
+    from package import main as package_main
+    package_main(['--config', configuration, '--jobs', str(jobs), '--skip-build'])
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--debug', action='store_true', help='Enable diagnostics when launched (build presets already use Debug)')
+    parser.add_argument('--debug', action='store_true', help='Enable diagnostics when launched; independent of --config')
+    configuration = parser.add_mutually_exclusive_group()
+    configuration.add_argument('--config', type=str.capitalize, choices=['Debug', 'Release'],
+                               default='Debug', help='Build configuration (default: Debug)')
+    configuration.add_argument('--release', dest='config', action='store_const', const='Release',
+                               help='Alias for --config Release')
     parser.add_argument('action', nargs='?', choices=['deps', 'core', 'godot', 'test', 'run', 'trace'])
     parser.add_argument('track', nargs='?', help='Original track name for trace mode, quoted when it contains spaces')
     parser.add_argument('--preset', choices=['core', 'godot'], help='Build preset (default: godot; test default: core)')
@@ -270,10 +280,14 @@ def main():
     if args.action == 'deps':
         fetch_cpp()
     elif args.action == 'test':
-        run(['ctest', '--preset', args.preset or 'core'])
+        run(['ctest', '--preset', (args.preset or 'core') + ('-release' if args.config == 'Release' else '')])
     else:
         target = 'core' if args.action == 'core' else 'godot'
+        if args.config == 'Release':
+            target += '-release'
         build_target(target, args.jobs, args.clean)
+        if target.startswith('godot'):
+            export_package(args.config, args.jobs)
         if not args.run:
             print('Build complete. Add --run to launch Godot.', flush=True)
             return
@@ -285,7 +299,7 @@ def main():
             vehicle = resolve_car(args.car) if args.debug and args.car else (args.car or 'Animal')
         config = ROOT / 'config.local.json'
         data = load_config() if config.exists() else {}
-        executable = data.get('godot_executable') or shutil.which('godot') or shutil.which('godot4')
+        executable = str(ROOT / 'bin' / args.config / 'RoadWars-RE.exe') if sys.platform == 'win32' else (data.get('godot_executable') or shutil.which('godot') or shutil.which('godot4'))
         if not executable:
             raise ValueError('Set godot_executable in config.local.json or put Godot 4.7.2 on PATH')
         if (args.action == 'trace' or args.race) and sys.platform == 'win32':
@@ -296,7 +310,7 @@ def main():
         version = subprocess.check_output([executable, '--version'], text=True).strip()
         if not version.startswith(LOCK['godot_version'] + '.'):
             raise ValueError('Expected Godot ' + LOCK['godot_version'] + ', found ' + version)
-        command = [executable, '--path', ROOT / 'platform/godot/project']
+        command = [executable] if sys.platform == 'win32' else [executable, '--path', ROOT / 'platform/godot/project']
         if args.race:
             command += ['--', '--race', '--race-track=' + track, '--race-vehicle=' + vehicle,
                         '--race-laps=' + str(args.laps if args.laps is not None else 3),

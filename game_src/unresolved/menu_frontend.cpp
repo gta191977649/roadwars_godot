@@ -4,6 +4,8 @@
 #include "game_src/unresolved/frontend_localization.hpp"
 #include "game_src/unresolved/frontend_scene.hpp"
 #include "game_src/unresolved/frontend_video.hpp"
+#include "game_src/unresolved/frontend_notice.hpp"
+#include "game_src/unresolved/season_rules.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -114,9 +116,10 @@ void MenuFrontend::refresh_graphics_rows() {
         add("confirm", "KEEP AND SAVE", "");
         add("revert", "REVERT", "");
     } else {
-        if (graphics_quality_)
-            add("page", "PAGE", "QUALITY");
-        if (!graphics_quality_) {
+        const std::string style = v.pipeline == GraphicsPipeline::enhanced ? "ENHANCED" : "ORIGINAL";
+        if (!graphics_display_page_)
+            add("page", "GRAPHIC PIPELINE", style + (v.pipeline == graphics_->confirmed().pipeline ? " (ACTIVE)" : ""));
+        if (graphics_display_page_) {
             const auto valid_monitor =
                 v.monitor >= 0 && static_cast<std::size_t>(v.monitor) < caps.monitors.size();
             add("monitor", "DISPLAY", valid_monitor ? caps.monitors[v.monitor].name : "UNAVAILABLE",
@@ -131,15 +134,27 @@ void MenuFrontend::refresh_graphics_rows() {
             add("vsync", "VSYNC", v.vsync ? "ON" : "OFF");
             add("fps_limit", "FPS LIMIT", v.fps_limit ? std::to_string(v.fps_limit) : "UNLIMITED");
             add("backend", "RENDERING API", backend_name(v.backend), caps.backends.size() > 1);
-            add("page", "PAGE", "DISPLAY");
-        } else {
+
             constexpr std::array<const char*, 5> aa{"OFF", "FXAA", "MSAA 2X", "MSAA 4X", "MSAA 8X"};
-            constexpr std::array<const char*, 5> filter{
-                "LINEAR", "ANISOTROPIC 2X", "ANISOTROPIC 4X", "ANISOTROPIC 8X", "ANISOTROPIC 16X"};
-            constexpr std::array<const char*, 3> quality{"HIGH", "MEDIUM", "LOW"};
             add("aa", "ANTI ALIASING", aa[static_cast<int>(v.aa)], caps.anti_aliasing.size() > 1);
             add("render_scale", "RENDER SCALE",
                 std::to_string(static_cast<int>(std::lround(v.render_scale * 100))) + "%");
+        } else if (v.pipeline == GraphicsPipeline::enhanced) {
+            constexpr std::array presets{"PERFORMANCE", "BALANCED", "CINEMATIC"};
+            constexpr std::array levels{"LOW", "MEDIUM", "HIGH"};
+            constexpr std::array effects{"OFF", "MEDIUM", "HIGH"};
+            const auto& q = v.enhanced;
+            const auto preset = EnhancedQuality::preset(q.shadows) == q ? presets[q.shadows] : "CUSTOM";
+            add("preset", "QUALITY PRESET", preset);
+            add("shadows", "REALTIME SHADOWS", levels[q.shadows]);
+            add("local_lights", "LOCAL LIGHTS", effects[q.local_lights]);
+            add("fog", "ATMOSPHERIC FOG", effects[q.fog]);
+            add("shafts", "LIGHT SHAFTS", effects[q.shafts]);
+            add("glow", "BLOOM", effects[q.glow]);
+        } else {
+            constexpr std::array<const char*, 5> filter{
+                "LINEAR", "ANISOTROPIC 2X", "ANISOTROPIC 4X", "ANISOTROPIC 8X", "ANISOTROPIC 16X"};
+            constexpr std::array<const char*, 3> quality{"HIGH", "MEDIUM", "LOW"};
             add("texture_quality", "TEXTURE QUALITY", quality[static_cast<int>(v.texture_quality)],
                 caps.texture_quality);
             add("texture_filtering", "TEXTURE FILTERING",
@@ -161,7 +176,8 @@ void MenuFrontend::refresh_graphics_rows() {
                 caps.car_detail);
             add("chrome_mapping", "CHROME MAPPING", v.chrome_mapping ? "ON" : "OFF");
         }
-        add("apply", "APPLY AND SAVE", "");
+        if (!graphics_display_page_)
+            add("display", "DISPLAY SETTINGS", "");
         add("defaults", "RESTORE DEFAULTS", "");
         if (graphics_host_->restart_required())
             add("restart", "RESTART NOW", "API CHANGE SAVED");
@@ -177,8 +193,21 @@ void MenuFrontend::edit_graphics(std::string_view id, int dx) {
     auto& v = graphics_->draft();
     const auto caps = graphics_host_->capabilities();
     if (id == "page") {
-        graphics_quality_ = !graphics_quality_;
+        v.pipeline = v.pipeline == GraphicsPipeline::original ? GraphicsPipeline::enhanced
+                                                             : GraphicsPipeline::original;
         selected_ = 0;
+    } else if (id == "display") {
+        graphics_display_page_ = true;
+        selected_ = 0;
+    } else if (id == "preset") {
+        int level = v.enhanced.shadows;
+        cycle_value(level, std::array{0, 1, 2}, dx);
+        v.enhanced = EnhancedQuality::preset(level);
+    } else if (id == "shadows" || id == "local_lights" || id == "fog" || id == "glow" || id == "shafts") {
+        auto& q = v.enhanced;
+        auto& level = id == "shadows" ? q.shadows : id == "local_lights" ? q.local_lights :
+                      id == "fog" ? q.fog : id == "shafts" ? q.shafts : q.glow;
+        cycle_value(level, std::array{0, 1, 2}, dx);
     } else if (id == "monitor" && !caps.monitors.empty())
         v.monitor = (v.monitor + static_cast<int>(caps.monitors.size()) + dx) %
                     static_cast<int>(caps.monitors.size());
@@ -243,7 +272,7 @@ Result MenuFrontend::advance_graphics(double elapsed, const FrontendInput& input
         return enter(target, error);
     };
     Result result = Result::ok;
-    if (graphics_discard_) {
+    if (graphics_save_dialog_) {
         if (edge(input.left, previous_.left))
             graphics_save_yes_ = true;
         if (edge(input.right, previous_.right))
@@ -263,9 +292,9 @@ Result MenuFrontend::advance_graphics(double elapsed, const FrontendInput& input
         const bool choose = edge(input.accept, previous_.accept) ||
                             (hit && edge(input.pointer_accept, previous_.pointer_accept));
         if (edge(input.back, previous_.back))
-            graphics_discard_ = false;
+            graphics_save_dialog_ = false;
         else if (choose) {
-            graphics_discard_ = false;
+            graphics_save_dialog_ = false;
             if (!graphics_save_yes_) {
                 graphics_->discard_draft();
                 previous_ = input;
@@ -276,7 +305,6 @@ Result MenuFrontend::advance_graphics(double elapsed, const FrontendInput& input
                 previous_ = input;
                 return leave();
             }
-            graphics_leave_after_save_ = result == Result::ok;
             custom_.message = result == Result::ok ? "" : "SETTINGS COULD NOT BE SAVED";
             selected_ = 0;
         }
@@ -288,7 +316,6 @@ Result MenuFrontend::advance_graphics(double elapsed, const FrontendInput& input
         const bool pending = graphics_->pending_confirmation();
         result = graphics_->update(graphics_time_);
         if (pending && !graphics_->pending_confirmation()) {
-            graphics_leave_after_save_ = false;
             selected_ = 0;
             custom_.message = "DISPLAY SETTINGS REVERTED";
         }
@@ -319,55 +346,60 @@ Result MenuFrontend::advance_graphics(double elapsed, const FrontendInput& input
                         (hit && edge(input.pointer_accept, previous_.pointer_accept));
     if (back || (accept && row.id == "back")) {
         if (graphics_ && graphics_->pending_confirmation()) {
-            graphics_leave_after_save_ = false;
             result = graphics_->revert();
             selected_ = 0;
-        } else if (graphics_discard_)
-            graphics_discard_ = false;
-        else if (graphics_ && graphics_->draft() != graphics_->confirmed()) {
-            graphics_discard_ = true;
+        } else if (graphics_display_page_) {
+            graphics_display_page_ = false;
+            selected_ = 0;
+        } else if (graphics_ && graphics_->draft() != graphics_->confirmed()) {
+            graphics_save_dialog_ = true;
             graphics_save_yes_ = false;
         } else {
             previous_ = input;
             return leave();
         }
     } else if (row.available && (dx || accept)) {
-        if (row.id == "apply" && accept) {
-            graphics_leave_after_save_ = false;
-            result = graphics_->apply(graphics_time_);
-            selected_ = 0;
-            custom_.message = result == Result::ok
-                                  ? "SETTINGS SAVED; RESOURCE QUALITY APPLIES ON NEXT SCENE"
-                                  : "SETTINGS COULD NOT BE APPLIED OR SAVED";
-        } else if (row.id == "confirm" && accept) {
+        if (row.id == "confirm" && accept) {
             result = graphics_->confirm();
-            if (result == Result::ok && graphics_leave_after_save_) {
-                graphics_leave_after_save_ = false;
+            if (result == Result::ok) {
                 previous_ = input;
                 return leave();
             }
             selected_ = 0;
-            custom_.message =
-                result == Result::ok ? "SETTINGS SAVED" : "SETTINGS COULD NOT BE SAVED";
+            custom_.message = "SETTINGS COULD NOT BE SAVED";
         } else if (row.id == "revert" && accept) {
-            graphics_leave_after_save_ = false;
             result = graphics_->revert();
             selected_ = 0;
         } else if (row.id == "defaults" && accept) {
-            graphics_->restore_defaults();
-            custom_.message = "DEFAULTS READY; APPLY TO SAVE";
+            auto& v = graphics_->draft();
+            auto defaults = graphics_host_->default_settings();
+            if (graphics_display_page_) {
+                v.monitor = defaults.monitor;
+                v.width = defaults.width;
+                v.height = defaults.height;
+                v.window_mode = defaults.window_mode;
+                v.backend = defaults.backend;
+                v.aa = defaults.aa;
+                v.render_scale = defaults.render_scale;
+                v.vsync = defaults.vsync;
+                v.fps_limit = defaults.fps_limit;
+            } else if (v.pipeline == GraphicsPipeline::enhanced) {
+                v.enhanced = defaults.enhanced;
+            } else {
+                v.view_distance = defaults.view_distance;
+                v.effects = defaults.effects;
+                v.skid_marks = defaults.skid_marks;
+                v.car_detail = defaults.car_detail;
+                v.chrome_mapping = defaults.chrome_mapping;
+                v.texture_quality = defaults.texture_quality;
+                v.texture_filtering = defaults.texture_filtering;
+            }
+            custom_.message = "DEFAULTS READY";
         } else if (row.id == "restart" && accept) {
             result = graphics_host_->restart();
             if (result == Result::ok)
                 quit_ = true;
-        } else if (row.id == "discard" && accept) {
-            graphics_->discard_draft();
-            previous_ = input;
-            return leave();
-        } else if (row.id == "cancel_discard" && accept) {
-            graphics_discard_ = false;
-            selected_ = 0;
-        } else if (row.id != "apply" && row.id != "defaults" && row.id != "restart" &&
+        } else if (row.id != "defaults" && row.id != "restart" &&
                    row.id != "confirm" && row.id != "revert") {
             edit_graphics(row.id, dx ? dx : input.pointer_accept && input.pointer_x < 350 ? -1 : 1);
             custom_.message.clear();
@@ -440,8 +472,16 @@ Result MenuFrontend::start(std::string& error, std::string_view initial_screen) 
 Result MenuFrontend::enter(std::string_view id, std::string& error) {
     if (screen_ == "modify_vehicle" && garage_prepared_)
         prepared_garage_rows_[active_scene_variant_] = custom_.rows;
+    if (id == "start_race_summary" && race_request_.mode == FrontendRaceMode::season &&
+        season_ && prepare_race(error) != Result::ok)
+        return Result::unavailable;
     if (id == "main_menu") {
         garage_.reset();
+        season_.reset();
+        race_request_.season_profile.reset();
+        race_request_.season_factories.reset();
+        race_request_.profile_name.clear();
+        race_request_.reverse = false;
         race_request_.mode = FrontendRaceMode::none;
         race_request_.player_loadout.reset();
         live_loading_ = false;
@@ -545,6 +585,9 @@ Result MenuFrontend::enter(std::string_view id, std::string& error) {
     custom_.variant = variant_;
     custom_.track = track_;
     custom_.fields["CHARACTER"] = character_;
+    if (id == "start_race_summary" &&
+        load_frontend_summary_records(resources_, custom_, error) != Result::ok)
+        return Result::unavailable;
     if (id == "dialog") {
         const std::map<std::string, std::string> questions{
             {"delete_season", "ARE YOU SURE YOU WANT TO DELETE THIS SEASON?"},
@@ -593,9 +636,8 @@ Result MenuFrontend::enter(std::string_view id, std::string& error) {
         if (id == "sound")
             configure_sound_rows();
         if (id == "graphics") {
-            graphics_leave_after_save_ = false;
-            graphics_discard_ = false;
-            graphics_quality_ = false;
+            graphics_save_dialog_ = false;
+            graphics_display_page_ = false;
             graphics_time_ = 0;
             graphics_.reset();
             if (graphics_host_)
@@ -604,6 +646,28 @@ Result MenuFrontend::enter(std::string_view id, std::string& error) {
         }
         if (variant_ == "empty" && (id == "load_season" || id == "select_session"))
             custom_.rows.clear();
+    }
+    if (!preview_ && (id == "create_season" || id == "load_season")) {
+        if (refresh_season_names(error) != Result::ok)
+            return Result::unavailable;
+        custom_.rows.clear();
+        custom_.preview_data = false;
+        for (const auto& name : season_names_)
+            custom_.rows.push_back({name, {}, 0, true, name});
+        if (id == "create_season" && season_names_.size() < 10) {
+            selected_ = static_cast<int>(custom_.rows.size());
+            season_cursor_ = 0;
+            custom_.rows.push_back({season_edit_name_, {}, 0, true, "new_season"});
+        }
+    }
+    if (!preview_ && id == "select_league" && race_request_.mode == FrontendRaceMode::season) {
+        const auto cash = season_ ? season_->racers[season_->player_slot].cash : 25000;
+        for (auto& selection : selections_) {
+            SeasonLeagueDefinition league;
+            if (load_season_league(resources_, selection.value, league, error) != Result::ok)
+                return Result::unavailable;
+            selection.available = cash >= league.entry_cost;
+        }
     }
     if (!preview_ && race_request_.mode != FrontendRaceMode::none &&
         (id == "start_race_summary" || id == "loading" || id == "modify_vehicle")) {
@@ -629,8 +693,13 @@ Result MenuFrontend::enter(std::string_view id, std::string& error) {
         auto seed = race_request_.seed;
         if (select_race_characters(seed, available, character_, 5, 6, lineup, error) != Result::ok)
             return Result::unavailable;
-        for (const auto& name : lineup)
-            custom_.racers.push_back({name, name, 0, 25000, true, {}});
+        if (race_request_.mode == FrontendRaceMode::season && season_)
+            for (const auto& racer : season_->racers)
+                custom_.racers.push_back({racer.character, racer.character, racer.points,
+                                          racer.cash, true, {}});
+        else
+            for (const auto& name : lineup)
+                custom_.racers.push_back({name, name, 0, 25000, true, {}});
         if (id == "modify_vehicle") {
             custom_.racers = {{character_, character_, 0, 25000, true, {}}};
             custom_.fields["DRIVE TRAIN"] = "STOCK";
@@ -653,6 +722,14 @@ Result MenuFrontend::enter(std::string_view id, std::string& error) {
             custom_.rows = {{"LAPS", {std::to_string(race_request_.laps)}},
                             {"MILES", {miles}},
                             {"TIRES", {world.value("AI", "TIRES")}}};
+            Configuration settings;
+            if (settings.load(resources_, "Ini/RoadWars.ini") != Result::ok)
+                return Result::unavailable;
+            const auto player_name = settings.value("ROADWARS", "USERNAME");
+            if (!player_name.empty())
+                for (auto& racer : custom_.racers)
+                    if (ResourceStore::canonical(racer.character) == ResourceStore::canonical(character_))
+                        racer.name = player_name;
         }
         if (id == "loading") {
             fade_in_ = race_request_.mode == FrontendRaceMode::attract;
@@ -778,7 +855,15 @@ Result MenuFrontend::activate(std::string& error) {
     if (screen_ == "sound")
         return Result::ok;
     if (screen_ == "race_results" && live_results_)
-        return navigate("main_menu", error);
+        return season_ ? show_season_standings(error) : navigate("main_menu", error);
+    if (screen_ == "standings" && season_)
+        return prepare_season_race(error);
+    if (screen_ == "season_results" && season_) {
+        race_request_.season_profile = season_;
+        garage_.reset();
+        history_.clear();
+        return navigate("select_league", error);
+    }
     if (screen_ == "publisher_1")
         return navigate("publisher_2", error);
     if (screen_ == "publisher_2")
@@ -794,6 +879,27 @@ Result MenuFrontend::activate(std::string& error) {
     if (screen_ == "victory" || screen_ == "defeat")
         return navigate("main_menu", error);
     if (screen_ == "dialog") {
+        if (!season_dialog_.empty()) {
+            const auto operation = season_dialog_;
+            season_dialog_.clear();
+            variant_.clear();
+            if (selected_ != 0)
+                return navigate(season_dialog_return_, error);
+            if (operation == "delete_season") {
+                if (season_host_->erase_season(season_name_, error) != Result::ok)
+                    return Result::unavailable;
+                return navigate(season_dialog_return_, error);
+            }
+            if (operation == "replace_season") {
+                history_.push_back("create_season");
+                return navigate("select_character", error);
+            }
+            if (operation == "end_season") {
+                if (save_season(error) != Result::ok)
+                    return Result::unavailable;
+                return navigate("main_menu", error);
+            }
+        }
         action_ = selected_ == 0 ? "confirmation_yes" : "confirmation_no";
         return Result::ok;
     }
@@ -804,10 +910,6 @@ Result MenuFrontend::activate(std::string& error) {
             return Result::invalid_argument;
         variant_ = variants[selected_];
         return navigate("modify_vehicle", error);
-    }
-    if (screen_ == "create_season") {
-        action_ = "unavailable_business_action:Create Season";
-        return Result::ok;
     }
     if (screen_ == "pause" && !custom_.rows.empty()) {
         const auto& row = custom_.rows[selected_];
@@ -857,6 +959,9 @@ Result MenuFrontend::activate(std::string& error) {
                 value == "SINGLE RACE" ? FrontendRaceMode::single : FrontendRaceMode::quick;
             race_request_.player_loadout.reset();
             target = "select_character";
+        } else if (value == "SEASON RACE" && season_host_) {
+            race_request_.mode = FrontendRaceMode::season;
+            target = "season_type";
         } else if (value == "SEASON RACE" || value == "MULTIPLAYER") {
             action_ = "unavailable_business_action:" + value;
             return Result::ok;
@@ -875,7 +980,7 @@ Result MenuFrontend::activate(std::string& error) {
         target = value == "KEYBOARD" ? "keyboard" : "joystick";
     else if (screen_ == "select_character") {
         character_ = value;
-        target = "select_track";
+        target = race_request_.mode == FrontendRaceMode::season ? "select_league" : "select_track";
     } else if (screen_ == "select_track") {
         track_ = value;
         if (race_request_.mode != FrontendRaceMode::none) {
@@ -888,9 +993,15 @@ Result MenuFrontend::activate(std::string& error) {
         } else
             target = "start_race_summary";
     } else if (screen_ == "season_type") {
-        action_ = "unavailable_business_action:" + value;
-        return Result::ok;
-    } else if (screen_ == "select_league")
+        if (value == "NEW SEASON") {
+            season_.reset();
+            season_edit_name_ = "NEW SEASON";
+            target = "create_season";
+        } else
+            target = "load_season";
+    } else if (screen_ == "select_league" && race_request_.mode == FrontendRaceMode::season)
+        return begin_season(value, error);
+    else if (screen_ == "select_league")
         target = "select_character";
     else if (screen_ == "host_or_join") {
         action_ = "unavailable_business_action:Multiplayer/" + value;
@@ -907,7 +1018,12 @@ Result MenuFrontend::activate(std::string& error) {
     } else if (screen_ == "start_race_summary" && value == "GARAGE")
         target = "modify_vehicle";
     else if (screen_ == "start_race_summary" && value == "START RACE" &&
-             race_request_.mode == FrontendRaceMode::single) {
+             (race_request_.mode == FrontendRaceMode::single ||
+              race_request_.mode == FrontendRaceMode::season)) {
+        if (race_request_.mode == FrontendRaceMode::season) {
+            if (prepare_race(error) != Result::ok || save_season(error) != Result::ok)
+                return Result::unavailable;
+        }
         live_loading_ = true;
         loading_target_ = "race";
         target = "loading";
@@ -1023,7 +1139,24 @@ Result MenuFrontend::prepare_race(std::string& error) {
         return Result::unavailable;
     }
     race_request_.laps = static_cast<int>(laps);
-    if (race_request_.mode == FrontendRaceMode::single) {
+    if (race_request_.mode == FrontendRaceMode::season && season_) {
+        if (!garage_) {
+            GarageVehicleState state;
+            if (season_garage_state(resources_, season_->racers[season_->player_slot], state,
+                                     error) != Result::ok)
+                return Result::unavailable;
+            garage_ = std::make_unique<GarageSession>(resources_);
+            if (garage_->restore(std::move(state), track_, error) != Result::ok)
+                return Result::unavailable;
+        } else if (garage_->restore(garage_->state(), track_, error) != Result::ok)
+            return Result::unavailable;
+        if (update_season_racer(garage_->state(), season_->racers[season_->player_slot], error) !=
+            Result::ok)
+            return Result::unavailable;
+        race_request_.player_loadout = garage_->race_loadout();
+        race_request_.season_profile = season_;
+        race_request_.profile_name = season_name_;
+    } else if (race_request_.mode == FrontendRaceMode::single) {
         if (!garage_ || ResourceStore::canonical(garage_->state().character) !=
                             ResourceStore::canonical(character_)) {
             garage_ = std::make_unique<GarageSession>(resources_);
@@ -1087,6 +1220,9 @@ Result MenuFrontend::preview(std::string_view id, double seconds, std::string_vi
     if (result != Result::ok)
         return result;
     time_ = pulse_time_ = seconds;
+    if (screen_ == "start_race_summary" || screen_ == "race_results" ||
+        screen_ == "standings" || screen_ == "season_results")
+        advance_frontend_action_icons(custom_, selected_, seconds);
     if (scene_ && scene_->loaded() && screen_ != "dialog" && screen_ != "pause") {
         // Preview seeks must settle the complete requested presentation timeline.
         double remaining = seconds;
@@ -1101,14 +1237,14 @@ Result MenuFrontend::preview(std::string_view id, double seconds, std::string_vi
     return draw(error);
 }
 Result MenuFrontend::show_pause(std::span<const HudQuad> backdrop, std::string& error,
-                                bool race_finished, bool replay_available) {
+                                bool race_finished, bool replay_available, bool season) {
     const std::vector<HudQuad> saved(backdrop.begin(), backdrop.end());
     auto result = start(error, "pause");
     if (result != Result::ok)
         return result;
     live_pause_ = true;
     pause_race_finished_ = race_finished;
-    variant_ = std::string("Single Race") + (race_finished ? " Over" : "") +
+    variant_ = std::string(season ? "Season Race" : "Single Race") + (race_finished ? " Over" : "") +
                (replay_available ? "" : " No Replay");
     custom_.variant = variant_;
     result = frontend_custom_rows(resources_, "pause", custom_.rows, error, variant_);
@@ -1123,6 +1259,13 @@ Result MenuFrontend::advance(double elapsed, const FrontendInput& input, std::st
         return Result::invalid_argument;
     if (screen_ == "graphics")
         return advance_graphics(elapsed, input, error);
+    if (!preview_ && exit_time_ < 0 &&
+        (screen_ == "create_season" || screen_ == "load_season")) {
+        const auto result = advance_season_list(elapsed, input, error);
+        if (result != Result::ok || exit_time_ < 0)
+            return result;
+        return advance(elapsed, input, error);
+    }
     if (screen_ == "modify_vehicle" && garage_ && !preview_ && exit_time_ < 0)
         return advance_garage(elapsed, input, error);
     if (screen_ == "loading" && custom_.loading_progress >= 1)
@@ -1133,9 +1276,12 @@ Result MenuFrontend::advance(double elapsed, const FrontendInput& input, std::st
     }
     const auto edge = [](bool now, bool before) { return now && !before; };
     if (!assertion_message_.empty()) {
+        FrontendDialogLayout layout;
+        const auto layout_result = frontend_dialog_layout(canvas_, true, layout);
+        if (layout_result != Result::ok)
+            return layout_result;
         const bool dismiss_pointer = edge(input.pointer_accept, previous_.pointer_accept) &&
-                                     input.pointer_x >= 256 && input.pointer_x < 384 &&
-                                     input.pointer_y >= 300 && input.pointer_y < 330;
+                                     layout.hit(input.pointer_x, input.pointer_y) == 0;
         if (edge(input.accept, previous_.accept) || edge(input.back, previous_.back) ||
             dismiss_pointer) {
             assertion_message_.clear();
@@ -1143,6 +1289,14 @@ Result MenuFrontend::advance(double elapsed, const FrontendInput& input, std::st
         }
         previous_ = input;
         return draw(error);
+    }
+    if (screen_ == "dialog" && !season_dialog_.empty() &&
+        edge(input.back, previous_.back)) {
+        season_dialog_.clear();
+        variant_.clear();
+        previous_ = input;
+        const auto result = navigate(season_dialog_return_, error);
+        return result == Result::ok ? advance(elapsed, input, error) : result;
     }
     if (exit_time_ < 0) {
         bool hit = false;
@@ -1173,7 +1327,9 @@ Result MenuFrontend::advance(double elapsed, const FrontendInput& input, std::st
                 const auto center = screen_ == "start_race_summary"
                                         ? std::array<int, 2>{slot == 0 ? 98 : 540, 392}
                                         : icon_center(count, slot);
-                const float radius = selections_[index].radius;
+                const float radius = screen_ == "start_race_summary"
+                                         ? custom_.action_radii[static_cast<std::size_t>(slot)]
+                                         : selections_[index].radius;
                 if (input.pointer_x >= center[0] - radius && input.pointer_x < center[0] + radius &&
                     input.pointer_y >= center[1] - radius && input.pointer_y < center[1] + radius) {
                     if (selected_ != index)
@@ -1255,6 +1411,15 @@ Result MenuFrontend::advance(double elapsed, const FrontendInput& input, std::st
             return draw(error);
         }
         if (screen_ != "dialog" && edge(input.back, previous_.back) && back_enabled_) {
+            if (season_ && (screen_ == "start_race_summary" || screen_ == "select_league" ||
+                            screen_ == "standings")) {
+                season_dialog_ = "end_season";
+                season_dialog_return_ = screen_;
+                variant_ = season_dialog_;
+                previous_ = input;
+                const auto result = navigate("dialog", error);
+                return result == Result::ok ? advance(elapsed, input, error) : result;
+            }
             if (screen_ == "sound" && commit_sound_options(error) != Result::ok) {
                 previous_ = input;
                 return draw(error);
@@ -1296,6 +1461,9 @@ Result MenuFrontend::advance(double elapsed, const FrontendInput& input, std::st
             step = std::min(step, std::max(0.0, timeout_seconds_ - time_));
         time_ += step;
         pulse_time_ += step;
+        if (screen_ == "start_race_summary" || screen_ == "race_results" ||
+            screen_ == "standings" || screen_ == "season_results")
+            advance_frontend_action_icons(custom_, selected_, step);
         if (scene_ && scene_->loaded() && screen_ != "dialog" && screen_ != "pause") {
             const auto result = scene_->advance(step);
             if (result != Result::ok) {
@@ -1345,9 +1513,12 @@ Result MenuFrontend::draw_custom(std::string& error) {
         (screen_ == "start_race_summary" || screen_ == "loading" || screen_ == "modify_vehicle");
     custom_.preview_data = !live_race_menu && !live_pause_ &&
                            !(screen_ == "race_results" && live_results_) &&
+                           !(season_ && (screen_ == "standings" || screen_ == "season_results")) &&
+                           !(race_request_.mode == FrontendRaceMode::season &&
+                             (screen_ == "create_season" || screen_ == "load_season")) &&
                            (preview_ || (screen_ != "sound" && screen_ != "graphics"));
     const auto result = FrontendCustom::draw(canvas_, custom_, error);
-    if (result != Result::ok || screen_ != "graphics" || !graphics_discard_)
+    if (result != Result::ok || screen_ != "graphics" || !graphics_save_dialog_)
         return result;
     FrontendCustomState dialog;
     dialog.screen = "dialog";
@@ -1457,23 +1628,21 @@ Result MenuFrontend::draw(std::string& error) {
     } else {
         canvas_.sprite("Screens/Background.bmp", {0, 0, 640, 480});
         if (!title_.empty())
-            canvas_.text(FrontendFont::title, 320, 10, title_, true);
+            canvas_.text(FrontendFont::title, 320, 10, title_, true, 1, 0xffffffff,
+                         0xffffffff, FrontendVerticalAlign::top, 5);
         const int count = static_cast<int>(selections_.size());
         for (int slot = 0; slot < std::min(6, count); ++slot) {
             const int index =
                 count <= 6 ? slot : scroll_ + (slot < 3 ? slot : slot - 3 + count / 2);
             const auto& selection = selections_[index];
             const auto center = icon_center(count, slot);
-            const float scale = selection.radius / 100;
-            const HudRect r{center[0] - static_cast<int>(selection.radius),
-                            center[1] - static_cast<int>(selection.radius),
-                            static_cast<int>(256 * scale), static_cast<int>(256 * scale)};
+            const int radius = static_cast<int>(selection.radius);
+            const int extent = 2 * radius + 56 * radius / 100;
+            const HudRect r{center[0] - radius, center[1] - radius, extent, extent};
             const auto path =
                 std::string(info->icons) + "/" + selection.value + "/16SelectionIcon.bmp";
             canvas_.sprite(path, r);
-            canvas_.text(FrontendFont::arial, r.x + 98 * scale,
-                         r.y + (26 - canvas_.font_height(FrontendFont::arial) / 2) * scale,
-                         selection.label, true, scale);
+            canvas_.surface_text(FrontendFont::arial, 98, 26, selection.label, 1.f, r, 256, 256);
             if (!selection.available)
                 canvas_.sprite("Screens/16NAOverlay.bmp", r, .7f);
             const auto phase = std::fmod(pulse_time_, 1.4);
@@ -1483,12 +1652,26 @@ Result MenuFrontend::draw(std::string& error) {
             canvas_.sprite("Screens/16IconTexture.bmp", r, alpha);
         }
         if (scroll_)
-            canvas_.sprite("Screens/16ScrollArrowLeft.bmp", {0, 432, 64, 128});
+            canvas_.sprite("Screens/16ScrollArrowLeft.bmp", {0, 432, 128, 64});
         if (count > 6 && scroll_ + 3 < count / 2)
-            canvas_.sprite("Screens/16ScrollArrowRight.bmp", {536, 432, 64, 128});
+            canvas_.sprite("Screens/16ScrollArrowRight.bmp", {536, 432, 128, 64});
         if (back_enabled_)
             canvas_.text(FrontendFont::small, 320, 455, translate("Misc", "HIT ESC TO GO BACK"),
                          true, 1, 0x64ffffff, 0x64ffffff);
+        if (!preview_ && screen_ == "select_league" &&
+            race_request_.mode == FrontendRaceMode::season && !selections_.empty()) {
+            SeasonLeagueDefinition league;
+            if (load_season_league(resources_, selections_[selected_].value, league, error) !=
+                Result::ok)
+                return Result::unavailable;
+            const auto cash = season_ ? season_->racers[season_->player_slot].cash : 25000;
+            canvas_.text(FrontendFont::small, 320, 405,
+                         "PLAYER: " + std::to_string(cash), true);
+            canvas_.text(FrontendFont::small, 320, 425,
+                         "COST TO ENTER: " + std::to_string(league.entry_cost), true);
+            if (!custom_.message.empty())
+                canvas_.text(FrontendFont::small, 320, 385, custom_.message, true);
+        }
     }
     if (!video_) {
         float fade = exit_time_ >= 0
@@ -1519,20 +1702,9 @@ Result MenuFrontend::draw(std::string& error) {
         draw_garage_modal(error) != Result::ok)
         return Result::unavailable;
     if (!assertion_message_.empty()) {
-        // Modern recoverable assertion UI; the rejected business action is not executed.
-        canvas_.rectangle({0, 0, 640, 480}, {0, 0, 0, .65f});
-        canvas_.rectangle({62, 138, 516, 204}, {.8f, .16f, .12f, 1});
-        canvas_.rectangle({64, 140, 512, 200}, {.045f, .045f, .055f, 1});
-        canvas_.text(FrontendFont::body, 320, 158, "ASSERTION FAILED", true, 1, 0xffff7070,
-                     0xffff7070);
-        canvas_.text(FrontendFont::body, 320, 192, "Not implemented", true);
-        constexpr std::size_t columns = 42;
-        for (std::size_t at = 0, row = 0; at < assertion_message_.size() && row < 3;
-             at += columns, ++row)
-            canvas_.text(FrontendFont::small, 320, static_cast<float>(228 + row * 20),
-                         assertion_message_.substr(at, columns), true);
-        canvas_.rectangle({256, 300, 128, 30}, {.22f, .22f, .26f, 1});
-        canvas_.text(FrontendFont::small, 320, 309, "OK", true);
+        if (draw_frontend_notice(canvas_, "ASSERTION FAILED",
+                                  "NOT IMPLEMENTED: " + assertion_message_, error) != Result::ok)
+            return Result::unavailable;
     }
     auto result = canvas_.submit();
     if (result != Result::ok)

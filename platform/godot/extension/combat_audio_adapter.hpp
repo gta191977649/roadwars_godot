@@ -4,10 +4,10 @@
 #include <map>
 namespace roadwars {
 // Native PCM output; spatial commands use Godot distance attenuation and stereo panning.
+class RaceSession;
 class CombatAudioAdapter {
   public:
-    CombatAudioAdapter(godot::Node& owner, const CombatAudioResources& resources)
-        : owner_(owner), resources_(resources), effects_(owner) {}
+    CombatAudioAdapter(godot::Node& owner, const RaceSession& session);
     Result submit_one_shot(const CombatAudioCommand&);
     Result submit_loop(std::size_t key, const CombatAudioCommand&);
     bool loop_alive(std::size_t key) const;

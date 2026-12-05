@@ -1,29 +1,19 @@
 #include "game_src/unresolved/frontend_localization.hpp"
+#include "game_src/unresolved/game_initialization.hpp"
 #include <algorithm>
 
 namespace roadwars {
 Result FrontendLocalization::load(ResourceStore& resources, std::string_view table,
                                   std::string& error) {
-    if (table.empty() || table.size() > 128 ||
-        !std::all_of(table.begin(), table.end(), [](unsigned char c) {
-            return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
-                   c == '_' || c == ' ';
-        })) {
-        error = "Invalid localization table name";
-        return Result::invalid_argument;
-    }
     std::vector<std::byte> bytes;
-    const auto path = "Localization/" + std::string(table) + ".bin";
-    const auto result = resources.read(path, bytes);
-    if (result != Result::ok) {
-        error = "Cannot read " + path;
+    const auto result = load_initialization_localization(resources, table, bytes, error);
+    if (result != Result::ok)
         return result;
-    }
     return decode(bytes, error);
 }
 
 // RE: 93b4e4c301a5694b55e16977c2e52f4971bd9089659e3d58617c8af2368436c8:function:0045f847
-// The portable table path omits the original destructive TXT-to-BIN conversion and Win32 UI.
+// Source conversion is shared with startup; destructive cache writes and Win32 UI are omitted.
 Result FrontendLocalization::decode(std::span<const std::byte> encoded, std::string& error) {
     constexpr std::size_t kMaxBytes = 8 * 1024 * 1024;
     constexpr std::size_t kMaxRows = 65536;

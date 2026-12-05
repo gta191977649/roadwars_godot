@@ -12,5 +12,6 @@
     "repository": "ocornut/imgui",
     "commit": "c6e0284ac58b3f205c95365478888f7b53b077e2",
     "sha256": "5e3e36621f18a5aa8831dedf7ff57d0817e9468d60460bf5e1693da605be5f7b"
-  }
+  },
+  "godot_engine_commit": "ed1daf0bf001b61586d9930840f2f1394092c079"
 }

@@ -15,6 +15,25 @@ spec.loader.exec_module(build)
 
 
 class BuildCommandTests(unittest.TestCase):
+    def setUp(self):
+        exporter = patch.object(build, 'export_package')
+        self.exporter = exporter.start()
+        self.addCleanup(exporter.stop)
+
+    def test_release_selection_and_default_debug(self):
+        for arguments, expected in [(['core', '--config', 'debug'], 'core'),
+                                    (['core', '--config', 'Release'], 'core-release'),
+                                    (['--release'], 'godot-release')]:
+            with self.subTest(arguments=arguments), patch.object(build, 'build_target') as target, \
+                 patch.object(sys, 'argv', ['build.py', *arguments]):
+                build.main()
+            target.assert_called_once_with(expected, 4, False)
+            if expected.startswith('godot'):
+                self.exporter.assert_called_once_with('Release', 4)
+            else:
+                self.exporter.assert_not_called()
+            self.exporter.reset_mock()
+
     def test_empty_dependency_record_rebuilds_only_its_object(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -134,6 +153,7 @@ class BuildCommandTests(unittest.TestCase):
     def test_jobs_forwarded_before_or_after_action(self):
         for arguments in (['--jobs', '8', 'core'], ['core', '--jobs', '8']):
             with self.subTest(arguments=arguments), patch.object(build, 'run') as run, \
+                 patch.object(build, 'configure_build'), \
                  patch.object(build, 'empty_dependency_objects', return_value=[]), \
                  patch.object(sys, 'argv', ['build.py', *arguments]):
                 build.main()

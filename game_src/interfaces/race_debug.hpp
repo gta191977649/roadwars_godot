@@ -43,7 +43,8 @@ struct RaceEquipmentDebugState {
     std::array<std::string, 3> selected_weapons;
     std::vector<std::string> drivetrain;
     float internal_hp{}, maximum_internal_hp{};
-    std::array<float, 4> armor_hp{};
+    std::array<float, 4> armor_hp{}, maximum_armor_hp{};
+    bool insensible{}, repair_available{true};
     int nitrous_ammo{};
     std::array<Weapon, 3> weapons;
     float nitrous_timer{}, dying_timer{};
@@ -73,6 +74,8 @@ struct RaceDebugSnapshot {
     int selected_hud_item{}, diagnostic_weapon_lock_seconds{};
 };
 struct RaceDebugOptions {
+    int requested_repair{-1}, requested_insensible{-1};
+    bool insensible_value{};
     std::string requested_track; // Deferred diagnostic UI command; consumed after drawing.
     bool show_ai_states{}, show_route{}, show_checkpoints{}, show_collision_shapes{};
     bool auto_drive{};         // Explicit diagnostic control, not a visualization toggle.

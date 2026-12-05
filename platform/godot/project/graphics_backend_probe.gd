@@ -39,4 +39,6 @@ func probe() -> void:
     RenderingServer.viewport_attach_camera(root.get_viewport_rid(), RID())
     for rid in [instance, mesh, material, shader, camera, scenario]:
         RenderingServer.free_rid(rid)
-    quit()
+    if rendered:
+        print("ROADWARS_RENDER_SERVER_PROBE_OK")
+    quit(0 if rendered else 1)

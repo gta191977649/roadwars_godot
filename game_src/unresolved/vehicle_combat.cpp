@@ -549,6 +549,7 @@ Result VehicleCombat::begin(std::size_t i, const WeaponFireRequest& fire,
         break;
     case Kind::smoke:
         begin_smoke_screen(item.smoke);
+        item.smoke_callback_finished = false;
         launched = true;
         break;
     case Kind::rear:
@@ -861,15 +862,24 @@ Result VehicleCombat::update_weapon(std::size_t i, float dt, const VehicleCombat
         const auto result = advance_smoke_screen(item.smoke, dt, output, error);
         if (result != Result::ok)
             return result;
-        return effect_step(services,
-                           {{slot, 0, VehicleCombatEffectKind::smoke},
-                            dt,
-                            output.emit,
-                            pose.origin,
-                            {},
-                            frame.heading,
-                            frame.pitch},
-                           error);
+        item.smoke_callback_finished = output.remove_callback;
+        const auto stepped = effect_step(services,
+                                          {{slot, 0, VehicleCombatEffectKind::smoke},
+                                           dt,
+                                           output.emit,
+                                           pose.origin,
+                                           {},
+                                           frame.heading,
+                                           frame.pitch},
+                                          error);
+        if (stepped != Result::ok)
+            return stepped;
+        std::size_t particles{};
+        const auto counted = effect_count(services, {slot, 0, VehicleCombatEffectKind::smoke},
+                                            particles, error);
+        if (counted == Result::ok)
+            item.smoke.particles_empty_c84 = particles == 0;
+        return counted;
     }
     if (item.kind == Kind::rear) {
         RearDeployOutput output;
@@ -931,6 +941,8 @@ Result VehicleCombat::advance(float dt, const VehicleCombatFrame& frame,
             bool done = ready(callback.slot);
             if (item.kind == Kind::contact)
                 done = !item.contact.active() && item.contact.pose().local_z == 0;
+            else if (item.kind == Kind::smoke)
+                done = item.smoke_callback_finished;
             else if (item.kind == Kind::oil || item.kind == Kind::rear)
                 done = !active(callback.slot);
             if (done)

@@ -78,7 +78,8 @@ void apply_oil_slick_grip(unsigned contacts, float cached_speed, std::array<floa
                           std::array<float, 4>& lateral, std::array<float, 4>& rolling);
 
 struct SmokeScreenState {
-    bool active_270{}, sound_present_c84{};
+    // Embedded smoke emitter +2d0 +9b4: previous update's IsEmpty latch.
+    bool active_270{}, particles_empty_c84{};
     float elapsed_c88{};
 };
 struct SmokeScreenOutput {

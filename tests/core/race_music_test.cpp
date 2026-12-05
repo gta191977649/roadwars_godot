@@ -144,6 +144,18 @@ int main(int argc, char** argv) {
         assert(file.good());
     }
     RaceMusic menu;
+    assert(music.load_end_of_race(store, error) == Result::ok && music.end_of_race());
+    std::vector<std::byte> end_bytes;
+    WavePcm end_pcm;
+    assert(store.read("Sfx/EndOfRace.wav", end_bytes) == Result::ok);
+    assert(decode_wave_pcm(end_bytes, end_pcm) == Result::ok ||
+           decode_ms_adpcm_wave(end_bytes, end_pcm) == Result::ok);
+    assert(music.sample().data == end_pcm.data);
+    assert(music.start(command) == Result::ok && command.loop);
+    assert(command.qmdx_volume == 26213);
+    assert(music.start(command) == Result::ok && command.action == EngineVoiceAction::none);
+    assert(music.load(store, error) == Result::ok && !music.end_of_race());
+    assert(music.start(command) == Result::ok && command.qmdx_volume == 19660);
     assert(menu.load_menu(store, error) == Result::ok);
     assert(menu.sample().frame_count() > 0);
     assert(menu.start(command) == Result::ok && command.loop);

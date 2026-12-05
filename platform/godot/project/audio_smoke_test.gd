@@ -23,6 +23,8 @@ func run_test() -> void:
         if not host.drive_test_step(1.0 / 60.0, 0, 1, 0, false):
             quit(1)
             return
+        # Manual simulation also needs presentation to move the spatial listener.
+        host.present_test_frame()
         maximum_frequency = maxf(maximum_frequency, host.get_engine_audio_frequency())
         await process_frame
         peak_db = maxf(peak_db, AudioServer.get_bus_peak_volume_left_db(0, 0))

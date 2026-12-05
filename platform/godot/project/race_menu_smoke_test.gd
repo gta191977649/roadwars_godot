@@ -159,17 +159,17 @@ func run_test() -> void:
                    "Menu BGM playback position did not advance"):
         return
     await capture("menu_music")
-    # Missing business operations use one modal assertion without changing routes.
+    # Season now opens its live flow and returns through the original Back route.
     if not await step("right") or not await step("right") or not await step("accept"):
         return
-    if not require(host.get_frontend_screen() == "main_menu" and
-                   host.get_competition_state().get("frontend_assertion", "") == "SEASON RACE",
-                   "Unimplemented frontend did not show its assertion"):
+    if not require(host.get_frontend_screen() == "season_type" and
+                   host.get_competition_state().get("frontend_assertion", "") == "",
+                   "Season frontend route did not open"):
         return
-    await capture("not_implemented")
+    await capture("season_type")
     if not await step("back") or not require(
         host.get_competition_state().get("frontend_assertion", "") == "",
-        "Assertion dismissal did not preserve current menu"):
+        "Season Back did not preserve current menu"):
         return
     # Return selection to Quick Race before testing the two live launch routes.
     if not await step("left") or not await step("left"):

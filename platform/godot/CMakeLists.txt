@@ -44,6 +44,7 @@ target_sources(roadwars_godot PRIVATE extension/original_weapon_input.cpp)
 target_sources(roadwars_godot PRIVATE extension/combat_audio_adapter.cpp)
 target_sources(roadwars_godot PRIVATE extension/frontend_video_audio.cpp)
 target_sources(roadwars_godot PRIVATE extension/sound_options_adapter.cpp)
+target_sources(roadwars_godot PRIVATE extension/season_profile_adapter.cpp rendering/classic_environment.cpp)
 if(WIN32)
   target_link_libraries(roadwars_godot PRIVATE msacm32)
 endif()
@@ -58,18 +59,31 @@ endforeach()
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
   "${_shader_dir}/billboard_basis.gdshaderinc" "${_shader_dir}/original_surface.gdshader"
   "${_shader_dir}/original_particle.gdshader")
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/rendering/track_environments.cfg" RW_TRACK_ENVIRONMENTS)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/rendering/track_environments.cfg")
+configure_file(rendering/track_environments.hpp.in generated/track_environments.hpp @ONLY)
 configure_file(rendering/shader_sources.hpp.in generated/shader_sources.hpp @ONLY)
 target_include_directories(roadwars_godot PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_link_libraries(roadwars_godot PRIVATE roadwars_core godot-cpp roadwars_imgui)
 target_include_directories(roadwars_godot PRIVATE ${PROJECT_SOURCE_DIR})
-if(CMAKE_BUILD_TYPE STREQUAL "Release")
-  set(_extension_output "${PROJECT_BINARY_DIR}/extension-bin")
+set(ROADWARS_EXTENSION_OUTPUT_DIRECTORY "" CACHE PATH
+  "Optional extension staging directory for validation without replacing a running DLL")
+if(ROADWARS_EXTENSION_OUTPUT_DIRECTORY)
+  set(_extension_output "${ROADWARS_EXTENSION_OUTPUT_DIRECTORY}")
 else()
-  set(_extension_output "${CMAKE_CURRENT_SOURCE_DIR}/project/bin")
+  set(_extension_output "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}")
 endif()
 set_target_properties(roadwars_godot PROPERTIES PREFIX "" OUTPUT_NAME "roadwars_godot"
   RUNTIME_OUTPUT_DIRECTORY "${_extension_output}"
   LIBRARY_OUTPUT_DIRECTORY "${_extension_output}")
+# Keep the development project loadable with the most recently built configuration.
+if(NOT ROADWARS_EXTENSION_OUTPUT_DIRECTORY)
+  add_custom_target(roadwars_stage_extension ALL
+    DEPENDS roadwars_godot
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_SOURCE_DIR}/project/bin"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:roadwars_godot>"
+      "${CMAKE_CURRENT_SOURCE_DIR}/project/bin/$<TARGET_FILE_NAME:roadwars_godot>")
+endif()
 if(MINGW)
   target_link_options(roadwars_godot PRIVATE -static-libgcc -static-libstdc++)
 endif()

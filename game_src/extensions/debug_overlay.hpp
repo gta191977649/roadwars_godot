@@ -1,5 +1,6 @@
 #pragma once
 #include "game_src/interfaces/race_debug.hpp"
+#include "game_src/interfaces/classic_graphics.hpp"
 #include "game_src/extensions/frame_timing.hpp"
 #include <array>
 #include <cstdint>
@@ -48,7 +49,7 @@ class DebugOverlay {
     DebugOverlay(const DebugOverlay&) = delete;
     DebugOverlay& operator=(const DebugOverlay&) = delete;
     ImDrawData* frame(float width, float height, float delta, float dpi_scale,
-                      std::uint64_t triangles, bool interactive);
+                      std::uint64_t triangles, bool interactive, ClassicGraphics* graphics = nullptr);
     void record_frame_interval(float ms) { frame_timing_.record(ms); }
     void set_display_timing(float refresh_hz, std::string vsync) {
         refresh_hz_ = refresh_hz;

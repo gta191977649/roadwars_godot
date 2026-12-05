@@ -229,7 +229,7 @@ Result advance_smoke_screen(SmokeScreenState& state, float dt, SmokeScreenOutput
         output.deactivate = true;
         state.active_270 = false;
     }
-    output.remove_callback = state.sound_present_c84 && !state.active_270;
+    output.remove_callback = state.particles_empty_c84 && !state.active_270;
     output.emit = state.active_270;
     return Result::ok;
 }

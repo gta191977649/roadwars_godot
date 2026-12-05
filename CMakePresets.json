@@ -7,7 +7,10 @@
       "binaryDir": "${sourceDir}/build/core",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Debug",
-        "ROADWARS_BUILD_GODOT": "OFF"
+        "ROADWARS_BUILD_GODOT": "OFF",
+        "CMAKE_RUNTIME_OUTPUT_DIRECTORY": "${sourceDir}/build/artifacts/core",
+        "CMAKE_LIBRARY_OUTPUT_DIRECTORY": "${sourceDir}/build/artifacts/core",
+        "CMAKE_ARCHIVE_OUTPUT_DIRECTORY": "${sourceDir}/build/artifacts/core"
       }
     },
     {
@@ -15,7 +18,11 @@
       "inherits": "core",
       "binaryDir": "${sourceDir}/build/godot",
       "cacheVariables": {
-        "ROADWARS_BUILD_GODOT": "ON"
+        "ROADWARS_BUILD_GODOT": "ON",
+        "CMAKE_RUNTIME_OUTPUT_DIRECTORY": "${sourceDir}/build/artifacts/godot",
+        "CMAKE_LIBRARY_OUTPUT_DIRECTORY": "${sourceDir}/build/artifacts/godot",
+        "CMAKE_ARCHIVE_OUTPUT_DIRECTORY": "${sourceDir}/build/artifacts/godot",
+        "BUILD_TESTING": "OFF"
       }
     },
     {
@@ -24,7 +31,20 @@
       "binaryDir": "${sourceDir}/build/godot-release",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Release",
-        "BUILD_TESTING": "OFF"
+        "CMAKE_RUNTIME_OUTPUT_DIRECTORY": "${sourceDir}/build/artifacts/godot-release",
+        "CMAKE_LIBRARY_OUTPUT_DIRECTORY": "${sourceDir}/build/artifacts/godot-release",
+        "CMAKE_ARCHIVE_OUTPUT_DIRECTORY": "${sourceDir}/build/artifacts/godot-release"
+      }
+    },
+    {
+      "name": "core-release",
+      "inherits": "core",
+      "binaryDir": "${sourceDir}/build/core-release",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_RUNTIME_OUTPUT_DIRECTORY": "${sourceDir}/build/artifacts/core-release",
+        "CMAKE_LIBRARY_OUTPUT_DIRECTORY": "${sourceDir}/build/artifacts/core-release",
+        "CMAKE_ARCHIVE_OUTPUT_DIRECTORY": "${sourceDir}/build/artifacts/core-release"
       }
     }
   ],
@@ -40,6 +60,10 @@
     {
       "name": "godot-release",
       "configurePreset": "godot-release"
+    },
+    {
+      "name": "core-release",
+      "configurePreset": "core-release"
     }
   ],
   "testPresets": [
@@ -53,6 +77,20 @@
     {
       "name": "godot",
       "configurePreset": "godot",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "core-release",
+      "configurePreset": "core-release",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "godot-release",
+      "configurePreset": "godot-release",
       "output": {
         "outputOnFailure": true
       }

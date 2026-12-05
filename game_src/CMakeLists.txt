@@ -7,6 +7,8 @@ add_library(roadwars_core STATIC core/runtime.cpp core/graphics_settings.cpp unr
   unresolved/race_music.cpp unresolved/race_start.cpp unresolved/race_replay.cpp
   unresolved/race_session_replay.cpp
   unresolved/race_loadout.cpp unresolved/garage_session.cpp unresolved/menu_garage.cpp
+  unresolved/season_profile.cpp unresolved/season_profile_vehicle.cpp
+  unresolved/season_rules.cpp unresolved/menu_season.cpp
   unresolved/vehicle_equipment_effects.cpp unresolved/race_ai_combat.cpp
   unresolved/weapon_runtime.cpp unresolved/turret_runtime.cpp
   unresolved/race_turrets.cpp unresolved/weapon_projectiles.cpp

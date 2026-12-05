@@ -15,5 +15,15 @@ func run_test() -> void:
         push_error("Saved backend was not applied before renderer initialization")
         quit(1)
         return
+    if "--expect-legacy-style" in OS.get_cmdline_user_args():
+        var host = ClassDB.instantiate("GameHost")
+        root.add_child(host)
+        var state: Dictionary = host.get_graphics_state()
+        root.remove_child(host)
+        host.free()
+        if state.pipeline != 0 or state.shadows != 1 or state.fps_limit != 90:
+            push_error("Legacy config lost its frame limit or selected the wrong style")
+            quit(1)
+            return
     print("ROADWARS_GRAPHICS_STARTUP_OK:", expected)
     quit()

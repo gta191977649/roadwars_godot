@@ -88,6 +88,14 @@ Result ResourceStore::read(std::string_view path, std::vector<std::byte>& output
     output.assign(start, start + entry.size);
     return Result::ok;
 }
+Result ResourceStore::read_loose(std::string_view path, std::vector<std::byte>& output) {
+    output.clear();
+    const auto key = canonical(path);
+    if (key.empty() || key.front() == '/' || key.find(':') != std::string::npos ||
+        key.find("..") != std::string::npos)
+        return Result::invalid_argument;
+    return reader_.read(path, output);
+}
 namespace {
 std::string trim(std::string value) {
     const auto first = value.find_first_not_of(" \t\r\n");

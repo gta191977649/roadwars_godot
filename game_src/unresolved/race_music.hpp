@@ -9,6 +9,8 @@ Result decode_ms_adpcm_wave(std::span<const std::byte>, WavePcm&);
 class RaceMusic {
   public:
     Result load(ResourceStore&, std::string& error);
+    Result load_end_of_race(ResourceStore&, std::string& error);
+    bool end_of_race() const { return end_of_race_; }
     Result load_menu(ResourceStore&, std::string& error);
     Result load_character(ResourceStore&, std::string_view character, std::string& error);
     EngineAudioCommand gain(float scale) const;
@@ -24,5 +26,6 @@ class RaceMusic {
     WavePcm sample_;
     float volume_{};
     bool playing_{};
+    bool end_of_race_{};
 };
 } // namespace roadwars

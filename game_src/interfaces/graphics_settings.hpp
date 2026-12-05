@@ -16,7 +16,16 @@ enum class TextureFiltering {
     anisotropic_16x
 };
 
+enum class GraphicsPipeline { original, enhanced };
+struct EnhancedQuality {
+    int shadows{1}, local_lights{1}, fog{1}, glow{1}, shafts{1};
+    bool operator==(const EnhancedQuality&) const = default;
+    static EnhancedQuality preset(int level) { return {level, level, level, level, level}; }
+};
+
 struct GraphicsSettings {
+    GraphicsPipeline pipeline{GraphicsPipeline::original};
+    EnhancedQuality enhanced;
     int monitor{}, width{960}, height{540};
     WindowMode window_mode{WindowMode::windowed};
     bool vsync{true};

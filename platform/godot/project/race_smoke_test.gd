@@ -12,9 +12,21 @@ func run_test() -> void:
         push_error("Original scene did not upload")
         quit(1)
         return
+    var previous_world: WeakRef = weakref(host.get_node("Presentation"))
     for cycle in range(3):
         host.restart_smoke_scene()
         await process_frame
+        var world = host.get_node("Presentation")
+        var models = world.find_children("*", "MeshInstance3D", true, false)
+        if previous_world.get_ref() != null or models.is_empty() or models[0].mesh == null:
+            push_error("World replacement did not rebuild the model hierarchy")
+            quit(1)
+            return
+        if not world.get_node("Camera").is_current() or world.get_node("Environment").environment.sky == null:
+            push_error("Race camera or sky resource missing")
+            quit(1)
+            return
+        previous_world = weakref(world)
         if host.get_live_rids() != count:
             push_error("Race RID count changed across restart")
             quit(1)

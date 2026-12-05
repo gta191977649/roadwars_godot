@@ -7,6 +7,16 @@ func run_test() -> void:
     root.size = Vector2i(1280, 720)
     var host = ClassDB.instantiate("GameHost")
     root.add_child(host)
+    host.set_process(false)
+    for frame in range(12):
+        await process_frame
+        host.competition_test_step(0, true)
+    var stepped: Dictionary = host.get_frame_timing_state()
+    if stepped.sample_count < 10 or stepped.fps <= 0 or not is_equal_approx(stepped.fps, 1000.0 / stepped.mean_ms):
+        push_error("ImGui FPS missing on an externally stepped race")
+        quit(1)
+        return
+    host.set_process(true)
     host.competition_test_step(0, true)
     var start = Time.get_ticks_usec()
     while Time.get_ticks_usec() - start < 20000000:

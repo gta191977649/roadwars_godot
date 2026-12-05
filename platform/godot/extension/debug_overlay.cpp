@@ -1,5 +1,7 @@
+#include "platform/godot/rendering/server_renderer.hpp"
 #include "platform/godot/extension/frame_trace.hpp"
 #include "platform/godot/extension/debug_overlay.hpp"
+#include "platform/godot/rendering/entity_state_bridge.hpp"
 #include "game_src/core/not_implemented.hpp"
 #include <algorithm>
 #include <cstdio>
@@ -95,8 +97,8 @@ ImGuiKey imgui_key(godot::Key key) {
     }
 }
 } // namespace
-DebugOverlayAdapter::DebugOverlayAdapter(godot::Viewport* viewport)
-    : viewport_(viewport), messages_(std::make_shared<extensions::DebugMessages>()) {
+DebugOverlayAdapter::DebugOverlayAdapter(godot::Node& host)
+    : viewport_(host.get_viewport()), messages_(std::make_shared<extensions::DebugMessages>()) {
     logger_.instantiate();
     logger_->messages = messages_;
     godot::OS::get_singleton()->add_logger(logger_);
@@ -111,41 +113,29 @@ DebugOverlayAdapter::DebugOverlayAdapter(godot::Viewport* viewport)
     ui_ = std::make_unique<extensions::DebugOverlay>(messages_, std::move(font));
     diagnostic_messages.store(messages_);
     diagnostic_handler.store(capture_diagnostic);
-    auto server = godot::RenderingServer::get_singleton();
-    canvas_ = server->canvas_create();
-    server->viewport_attach_canvas(viewport_->get_viewport_rid(), canvas_);
-    server->viewport_set_canvas_stacking(viewport_->get_viewport_rid(), canvas_, 1000, 0);
+    layer_ = GodotEntityStateBridge::attach<godot::CanvasLayer>(host, "DebugOverlay");
+    layer_->set_layer(1000);
 }
 DebugOverlayAdapter::~DebugOverlayAdapter() {
     diagnostic_handler.store(nullptr);
     diagnostic_messages.store(nullptr);
     godot::OS::get_singleton()->remove_logger(logger_);
     streams_.reset();
-    auto server = godot::RenderingServer::get_singleton();
-    for (const auto& item : draw_items_) {
-        server->free_rid(item.triangles);
-        server->free_rid(item.clip);
-    }
-    if (font_.is_valid())
-        server->free_rid(font_);
-    server->viewport_remove_canvas(viewport_->get_viewport_rid(), canvas_);
-    server->free_rid(canvas_);
+    memdelete(layer_);
+
 }
-void DebugOverlayAdapter::begin_frame(std::uint64_t now) {
+void DebugOverlayAdapter::frame(double delta, bool interactive, ServerRenderer* renderer) {
+    const auto now = godot::Time::get_singleton()->get_ticks_usec();
     const auto frame = godot::Engine::get_singleton()->get_process_frames();
-    // Test helpers may draw the overlay repeatedly in a single engine frame.
-    // Record only real callback intervals, without time_scale or process-delta clamps.
+    // Normal play and externally stepped races both draw here. Count each engine frame once.
     if (frame != timing_frame_) {
         if (timing_usec_ && now > timing_usec_)
             ui_->record_frame_interval(static_cast<float>(now - timing_usec_) / 1000.0f);
         timing_usec_ = now;
         timing_frame_ = frame;
     }
-}
-void DebugOverlayAdapter::frame(double delta, bool interactive) {
-    auto display = godot::DisplayServer::get_singleton();
+    auto* display = godot::DisplayServer::get_singleton();
     const int screen = display->window_get_current_screen();
-    const auto now = godot::Time::get_singleton()->get_ticks_usec();
     if (!display_poll_usec_ || now - display_poll_usec_ >= 1000000) {
         FrameStageTimer timer(FrameStage::display_poll);
         float refresh = 0;
@@ -176,7 +166,9 @@ void DebugOverlayAdapter::frame(double delta, bool interactive) {
                         godot::RenderingServer::VIEWPORT_RENDER_INFO_TYPE_VISIBLE,
                         godot::RenderingServer::VIEWPORT_RENDER_INFO_PRIMITIVES_IN_FRAME)));
     const auto size = viewport_->get_visible_rect().size;
-    auto data = ui_->frame(size.x, size.y, static_cast<float>(delta), dpi, triangles_, interactive);
+    auto data = ui_->frame(size.x, size.y, static_cast<float>(delta), dpi, triangles_, interactive,
+                           renderer ? &renderer->classic_controls() : nullptr);
+    if (renderer) renderer->sync_classic_controls();
     render(data);
 }
 void DebugOverlayAdapter::render(ImDrawData* data) {
@@ -189,9 +181,7 @@ void DebugOverlayAdapter::render(ImDrawData* data) {
         std::copy_n(pixels, bytes.size(), bytes.ptrw());
         auto image =
             godot::Image::create_from_data(width, height, false, godot::Image::FORMAT_RGBA8, bytes);
-        if (font_.is_valid())
-            server->free_rid(font_);
-        font_ = server->texture_2d_create(image);
+        font_ = godot::ImageTexture::create_from_image(image);
         font_revision_ = ui_->font_revision();
     }
     std::size_t used = 0;
@@ -207,21 +197,20 @@ void DebugOverlayAdapter::render(ImDrawData* data) {
                 continue;
             if (used == draw_items_.size()) {
                 trace_resource(FrameResource::ui_item);
-                DrawItem item{server->canvas_item_create(), server->canvas_item_create()};
-                server->canvas_item_set_parent(item.clip, canvas_);
-                server->canvas_item_set_parent(item.triangles, item.clip);
-                server->canvas_item_set_clip(item.clip, true);
+                auto* clip = GodotEntityStateBridge::attach<godot::Control>(
+                    *layer_, "Clip_" + godot::String::num_uint64(used));
+                DrawItem item{clip, GodotEntityStateBridge::attach<CanvasDrawList>(*clip, "Triangles")};
+                item.clip->set_mouse_filter(godot::Control::MOUSE_FILTER_IGNORE);
+                item.clip->set_clip_contents(true);
                 draw_items_.push_back(item);
             }
             const auto& item = draw_items_[used++];
-            server->canvas_item_set_draw_index(item.clip, static_cast<int>(used - 1));
-            server->canvas_item_set_visible(item.clip, true);
-            server->canvas_item_clear(item.triangles);
-            server->canvas_item_set_custom_rect(
-                item.clip, true,
-                godot::Rect2(command.ClipRect.x, command.ClipRect.y,
-                             command.ClipRect.z - command.ClipRect.x,
-                             command.ClipRect.w - command.ClipRect.y));
+            item.clip->show();
+            item.triangles->clear();
+            const godot::Vector2 corner(command.ClipRect.x, command.ClipRect.y);
+            item.clip->set_position(corner);
+            item.clip->set_size({command.ClipRect.z - corner.x, command.ClipRect.w - corner.y});
+            item.triangles->set_position(-corner);
             godot::PackedVector2Array points, uvs;
             godot::PackedColorArray colors;
             godot::PackedInt32Array indices;
@@ -240,12 +229,11 @@ void DebugOverlayAdapter::render(ImDrawData* data) {
             indices.resize(command.ElemCount);
             for (unsigned i = 0; i < command.ElemCount; ++i)
                 indices.set(i, list->IdxBuffer[command.IdxOffset + i] + command.VtxOffset);
-            server->canvas_item_add_triangle_array(item.triangles, indices, points, colors, uvs, {},
-                                                   {}, font_);
+            item.triangles->append(indices, points, colors, uvs, font_);
         }
     }
     for (; used < draw_items_.size(); ++used)
-        server->canvas_item_set_visible(draw_items_[used].clip, false);
+        draw_items_[used].clip->hide();
 }
 bool DebugOverlayAdapter::input(const godot::Ref<godot::InputEvent>& event, bool interactive) {
     if (!interactive)

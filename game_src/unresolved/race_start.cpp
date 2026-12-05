@@ -26,13 +26,14 @@ CameraFrame looking_at(Vec3 eye, Vec3 target) {
 // RE-STUB: 93b4e4c301a5694b55e16977c2e52f4971bd9089659e3d58617c8af2368436c8:function:004848ee
 Result RaceStart::load(ResourceStore& resources, const MeshObject& world, std::string_view car,
                        std::span<const TrackSpawn> spawns, const TrackCollision&,
-                       std::string& error) {
+                       std::string& error, bool reverse) {
     cameras_ = {};
     center_ = {};
     if (spawns.empty())
         return Result::invalid_argument;
     for (int i = 0; i < 3; ++i)
-        find_camera(world, {}, "StartCam" + std::to_string(i + 1), cameras_[i]);
+        find_camera(world, {}, "StartCam" + std::to_string(i + 1) +
+                                   (reverse ? "_Reverse" : ""), cameras_[i]);
     for (const auto& spawn : spawns) {
         center_.x += spawn.position.x;
         center_.y += spawn.position.y;
