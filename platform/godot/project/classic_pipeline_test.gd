@@ -60,6 +60,23 @@ func run() -> void:
         return
     if not check(is_equal_approx(sun.rotation_degrees.x, state.sun_pitch), "Track sun direction mismatch"):
         return
+    var finish_tiles := {}
+    var found_wheel := false
+    for model in models:
+        var mat = model.get_active_material(0)
+        if not mat is ShaderMaterial: continue
+        if "uniform sampler2D vehicle_finishes" in mat.shader.code:
+            var atlas = mat.get_shader_parameter("vehicle_finishes")
+            if not check(atlas is Texture2D and atlas.get_width() == 1024, "Live switch lost body finish masks"):
+                return
+            finish_tiles[mat.get_shader_parameter("finish_tile")] = true
+        if "vec3 tread_slope" in mat.shader.code: found_wheel = true
+    if not check(not finish_tiles.is_empty() and found_wheel, "Missing vehicle body or wheel finish"):
+        return
+    if state.track == "city assault":
+        var clear_air: bool = not env.volumetric_fog_enabled and state.mist_depth == 0
+        if not check(clear_air and world.find_children("*", "FogVolume", true, false).is_empty(), "Unexpected weather volume on the dry city circuit"):
+            return
     var modes := ["final", "original", "albedo", "normals", "direct", "indirect", "cascades", "ao"]
     for i in range(modes.size()):
         print("CLASSIC_VIEW ", modes[i])
@@ -82,18 +99,27 @@ func run() -> void:
         "Environment reflections": false, "Directional sunlight": false, "Bloom": false})
     if not check(not env.fog_enabled and not env.glow_enabled and sun.light_energy == 0 and env.reflected_light_source == Environment.REFLECTION_SOURCE_DISABLED, "Independent switches failed"):
         return
-    host.classic_graphics_debug({"Height fog": true})
-    if not check(env.fog_enabled and env.fog_density == 0 and env.fog_height_density > 0, "Height fog isolation failed"):
+    host.classic_graphics_debug({"Height fog": true, "mist_depth": 5.0, "height_density": .003})
+    var volume := RenderingServer.get_current_rendering_method() == "forward_plus"
+    var height_only := env.fog_enabled and env.fog_height_density > 0
+    if volume:
+        height_only = env.volumetric_fog_enabled and not env.fog_enabled and env.volumetric_fog_density == 0
+    if not check(height_only and env.fog_density == 0, "Height fog isolation failed"):
         return
-    host.classic_graphics_debug({"Height fog": false, "Distance fog": true})
+    host.classic_graphics_debug({"mist_depth": state.mist_depth, "height_density": state.height_density, "Height fog": false, "Distance fog": true})
     if not check(env.fog_enabled and env.fog_density > 0 and env.fog_height_density == 0, "Distance fog isolation failed"):
         return
     # Comparison starts from an actual Original race; the race never advances between readbacks.
     if not out.is_empty():
         original.save_png(out.path_join("original-entry.png"))
     if "--check-profile-save" in OS.get_cmdline_user_args():
-        var saved: Dictionary = host.classic_graphics_debug({"exposure": 1.17, "save": true})
+        var saved: Dictionary = host.classic_graphics_debug({"exposure": 1.17, "cloud_cover": 0.69, "Headlight projection": false, "save": true})
         if not check(saved.status == "Track profile saved", "Could not persist track profile"):
+            return
+        host.classic_graphics_debug({"cloud_cover": 0.1,"Headlight projection":true})
+        host.classic_graphics_debug({"reload":true})
+        var restored: Dictionary = host.classic_graphics_debug({})
+        if not check(is_equal_approx(restored.cloud_cover,.69) and not restored["Headlight projection"], "Live weather reload failed"):
             return
         host.restart_smoke_scene()
         var loaded: Dictionary = host.classic_graphics_debug({})

@@ -205,6 +205,8 @@ Result decode_frontend_d3d(std::span<const std::byte> bytes, MeshObject& output,
 
 FrontendScene::~FrontendScene() { stop(); }
 void FrontendScene::stop() {
+    if (lighting_owner_.value) renderer_.show_garage_lighting(lighting_owner_, false);
+    lighting_owner_ = {};
     damage_texture_ = {};
     damage_texture_path_.clear();
     chrome_texture_ = {};
@@ -324,6 +326,9 @@ MaterialHandle FrontendScene::material(const MeshPart& part, const std::string& 
     if (!mutable_paint)
         textures_.push_back(texture);
     MaterialSettings settings;
+    settings.garage_material = !victory_;
+    settings.texture_name = base + "/" + part.texture;
+    settings.vehicle_paint = mutable_paint || (base.starts_with("Cars/") && base.find("/Paint/") != std::string::npos);
     settings.color =
         part.texture.empty() ? part.color : std::array<float, 4>{1, 1, 1, part.color[3]};
     settings.unshaded = (flags & 4) != 0;
@@ -740,6 +745,17 @@ Result FrontendScene::load(std::string_view id, std::string_view character, int 
                      : 0;
         loaded_ = true;
         update_draws();
+        if (!victory_ && !draws_.empty()) {
+            std::vector<InstanceHandle> room_parts;
+            for (const auto& draw : draws_)
+                if (draw.vehicle < 0 && !draw.product && draw.door < 0 && draw.sky < 0 && draw.turntable < 0)
+                    room_parts.push_back(draw.instance);
+            if (!room_parts.empty()) {
+                lighting_owner_ = room_parts.front();
+                renderer_.prepare_garage_lighting(room_parts, store_ ? product_anchor_ : stand_, variant, character);
+                renderer_.show_garage_lighting(lighting_owner_, true);
+            }
+        }
         update_camera();
         error.clear();
         return Result::ok;
@@ -928,8 +944,10 @@ void FrontendScene::step(float dt) {
 void FrontendScene::set_visible(bool visible) {
     for (const auto& draw : draws_)
         renderer_.set_instance_visible(draw.instance, visible && draw.visible);
+    if (lighting_owner_.value && !visible) renderer_.show_garage_lighting(lighting_owner_, false);
     if (visible && loaded_) {
         renderer_.configure_scene(scene_settings_);
+        if (lighting_owner_.value) renderer_.show_garage_lighting(lighting_owner_, true);
         update_draws();
         update_camera();
     }

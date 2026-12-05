@@ -41,7 +41,7 @@ struct MaterialSettings {
     bool billboard_y{};
     TextureHandle chrome_map;
     std::string texture_name;
-    bool vehicle_paint{};
+    bool vehicle_paint{}, garage_material{};
 };
 // Explicit host adaptation, separate from the original configuration/resource names.
 struct ChromeMappingOptions {
@@ -59,6 +59,14 @@ struct InstanceHandle {
 struct ParticleSystemHandle {
     std::uint64_t value{};
 };
+struct EffectLight {
+    Vec3 position;
+    float energy;
+    float range;
+    Vec3 colour{1.f, .57f, .22f};
+};
+// Enhanced optical medium. Automatic retains the pool's smoke or spark family.
+enum class ParticleMedium { automatic, tire_smoke, soot, flame, nitrous, energy, dust, impact_ring };
 struct ParticleDrawState {
     Vec3 position{};
     float size{};
@@ -67,6 +75,8 @@ struct ParticleDrawState {
     // Optional original per-slot geometry, in the camera-yaw plane.
     std::array<Vec3, 3> triangle{};
     bool custom_triangle{};
+    ParticleMedium medium{ParticleMedium::automatic};
+    Vec3 direction{};
 };
 struct InputState {
     float steering{}, throttle{}, brake{};
@@ -126,6 +136,11 @@ class Renderer {
     }
     virtual MaterialHandle create_material(TextureHandle, std::array<float, 4>, bool) { return {}; }
     virtual MaterialHandle create_material(TextureHandle, const MaterialSettings&) { return {}; }
+    virtual bool uses_particle_volumes() const { return false; }
+    virtual bool wants_effect_lights() const { return false; }
+    virtual void set_effect_lights(std::span<const EffectLight>) {}
+    virtual void prepare_garage_lighting(std::span<const InstanceHandle>, Vec3, int, std::string_view) {}
+    virtual void show_garage_lighting(InstanceHandle, bool) {}
     virtual void configure_scene(const SceneSettings&) {}
     virtual Result configure_sky(std::span<const Vec3>, std::span<const std::array<float, 2>>,
                                  std::span<const std::uint32_t>, MaterialHandle) {

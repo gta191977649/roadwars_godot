@@ -48,19 +48,15 @@ func run_test() -> void:
             push_error("Race did not use the selected pipeline")
             quit(1)
             return
-        var lamps: Array = world.find_children("*", "OmniLight3D", true, false)
-        if lamps.size() != maxi(level, 0) * 4:
-            push_error("Local light budget mismatch")
-            quit(1)
-            return
+        for prefix in ["GuideLamp", "TrackLight", "TrackCorona"]:
+            if not world.find_children(prefix + "*", "", true, false).is_empty():
+                push_error("Unexpected supplemental track fixture: " + prefix)
+                quit(1)
+                return
         var city := "--race-track=city assault" in Array(OS.get_cmdline_user_args()).map(func(arg): return arg.to_lower())
         if level > 0 and city:
             if not is_equal_approx(world.get_node("Sun").rotation_degrees.x, -32.0):
                 push_error("City Assault did not select its authored lighting")
-                quit(1)
-                return
-            if not lamps.any(func(lamp): return lamp.visible):
-                push_error("No track fixture lit the City Assault driving section")
                 quit(1)
                 return
         var times := PackedFloat64Array()

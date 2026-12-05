@@ -226,6 +226,7 @@ Result TireParticleEmitter::advance(float dt, const TireParticleSource& source) 
         p.size = 2.5f;
         p.active = true;
         p.color_argb = source.color_argb;
+        p.dust = source.dust;
         draw_order_.insert(draw_order_.begin(), next_slot_);
         ++next_slot_;
         if (next_slot_ >= particles_.size())

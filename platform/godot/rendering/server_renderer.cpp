@@ -10,6 +10,7 @@
 #include <cstring>
 #include <godot_cpp/classes/display_server.hpp>
 #include <godot_cpp/classes/image.hpp>
+#include <godot_cpp/classes/resource_loader.hpp>
 #include <godot_cpp/variant/aabb.hpp>
 #include <godot_cpp/variant/array.hpp>
 #include <godot_cpp/variant/packed_byte_array.hpp>
@@ -37,6 +38,18 @@ godot::Ref<godot::ShaderMaterial> shader_material(const godot::String& code) {
     material->set_shader(shader);
     return material;
 }
+// Tile order in vehicle_finishes.png. Stock liveries and damage updates reuse these UVs.
+int vehicle_finish_tile(const godot::String& path) {
+    if (!path.begins_with("cars/") || !(path.contains("/body/") || path.contains("/paint/")))
+        return -1;
+    static constexpr std::array names{"16bmw.bmp", "16camaro.bmp", "16corvette.bmp", "16fordgt.bmp",
+        "16hummer.bmp", "16jeep.bmp", "16maser.bmp", "16mitsu.bmp",
+        "16mustang.bmp", "16porsche.bmp", "16raptor.bmp", "16transam.bmp"};
+    const auto name = path.get_file();
+    const auto match = std::find(names.begin(), names.end(), name);
+    return match == names.end() ? -1 : static_cast<int>(match - names.begin());
+}
+
 godot::Transform3D convert(const Transform& input) {
     godot::Transform3D result;
     for (int axis = 0; axis < 3; ++axis) {
@@ -48,16 +61,26 @@ godot::Transform3D convert(const Transform& input) {
 }
 } // namespace
 void ServerRenderer::select_race_pipeline(std::string_view track) {
-    for (auto* lamp : local_lights_)
-        memdelete(lamp);
-    local_lights_.clear();
+    activate_interior(nullptr);
+    interiors_.erase(0);
+    if (weather_lights_) { memdelete(weather_lights_); weather_lights_ = nullptr; }
     if (shaft_overlay_) {
         memdelete(shaft_overlay_);
         shaft_overlay_ = nullptr;
     }
     race_shader_cache_.clear();
-    flare_offsets_.clear();
-    light_positions_.clear();
+    particle_fire_.clear();
+    cover_prepared_ = false;
+    cover_texture_.unref();
+    ground_bounds_ = {};
+    ground_segments_.clear();
+    ground_cells_.unref();
+    ground_lines_.unref();
+    ground_wheels_.clear();
+    if (tire_contact_image_.is_valid()) {
+        tire_contact_image_->fill(godot::Color(0,0,0,0));
+        tire_contact_texture_->update(tire_contact_image_);
+    }
     if (!enhanced_track_.empty() && environment_.is_valid())
         reset_classic_environment();
     enhanced_track_ = track.empty() ? "" : godot::String::utf8(track.data(), track.size()).to_lower().utf8().get_data();
@@ -66,6 +89,14 @@ void ServerRenderer::select_race_pipeline(std::string_view track) {
     classic_.track = enhanced_track_;
     if (enhanced_track_.empty())
         return;
+    if (godot::DisplayServer::get_singleton()->get_name() != "headless") {
+        const auto script = godot::ResourceLoader::get_singleton()->load("res://weather_lights.gd");
+        if (script.is_valid()) {
+            weather_lights_ = bridge_.create_node<godot::Node3D>("WeatherLights");
+            weather_lights_->set_script(script);
+            weather_lights_->call("initialize", camera_);
+        }
+    }
     load_classic_profile();
     classic_.enhanced = graphics_settings_.pipeline == GraphicsPipeline::enhanced;
     last_classic_active_ = classic_active();
@@ -78,68 +109,63 @@ void ServerRenderer::select_race_pipeline(std::string_view track) {
 void ServerRenderer::configure_enhanced_lighting(float, bool initialize) {
     if (!initialize)
         return;
-    if (race_quality_.shafts && classic_.sun_disc && !shaft_overlay_)
+    bake_ground_course();
+    if ((race_quality_.shafts || vfx_active()) && classic_.sun_disc && !shaft_overlay_)
         create_sun_shafts();
-    if (local_lights_.empty())
-        create_local_lights();
     update_classic_environment();
 }
 
-void ServerRenderer::create_local_lights() {
-    const auto& colour = classic_.lamp_colour;
-    const godot::Color lamp_colour(colour[0], colour[1], colour[2]);
-    godot::Ref<godot::ArrayMesh> lamp_haze;
-    if (race_quality_.shafts && race_quality_.local_lights &&
-        server_->get_current_rendering_method() != "forward_plus") {
-        const auto haze = shader_material(R"(shader_type spatial;
-render_mode unshaded,blend_add,cull_disabled,depth_draw_never;
-uniform vec3 lamp_color : source_color;
-void fragment(){ ALBEDO=lamp_color;
-    ALPHA=0.035*pow(1.0-UV.y,2.0)*smoothstep(0.03,0.25,UV.y)*abs(dot(NORMAL,VIEW)); }
-)");
-        haze->set_shader_parameter("lamp_color",lamp_colour);
-        godot::PackedVector3Array vertices, normals;
-        godot::PackedVector2Array uv;
-        for (int k=0;k<16;++k) {
-            const auto rim=[](int n){return godot::Vector3(3.f*std::cos(n*.392699f),-7.f,3.f*std::sin(n*.392699f));};
-            const auto a=rim(k),b=rim(k+1);
-            const auto normal=a.cross(b).normalized();
-            for (const auto v : {godot::Vector3(),a,b}) {
-                vertices.push_back(v); normals.push_back(normal); uv.push_back({0,-v.y/7});
-            }
-        }
-        godot::Array arrays;
-        arrays.resize(godot::Mesh::ARRAY_MAX);
-        arrays[godot::Mesh::ARRAY_VERTEX]=vertices;
-        arrays[godot::Mesh::ARRAY_NORMAL]=normals;
-        arrays[godot::Mesh::ARRAY_TEX_UV]=uv;
-        lamp_haze.instantiate();
-        lamp_haze->add_surface_from_arrays(godot::Mesh::PRIMITIVE_TRIANGLES,arrays);
-        lamp_haze->surface_set_material(0,haze);
+bool ServerRenderer::wants_effect_lights() const {
+    return weather_lights_ && uses_particle_volumes() && classic_.lit_particles && classic_.fire_energy > 0;
+}
+void ServerRenderer::set_effect_lights(std::span<const EffectLight> sources) {
+    if (!weather_lights_ || (sources.empty() && particle_fire_.is_empty())) return;
+    struct Candidate { godot::Vector3 position; float energy, range, score; godot::Color colour; };
+    std::vector<Candidate> candidates;
+    for (const auto& src : sources) {
+        const auto p = original_coordinates_ ? original_to_godot(src.position) : src.position;
+        godot::Vector3 world(p.x,p.y,p.z);
+        float dist = camera_pose_.current.origin.distance_squared_to(world);
+        if (dist < 100.f*100.f)
+            candidates.push_back({world,src.energy*classic_.fire_energy,src.range,src.energy/(4.f+dist),
+                {src.colour.x,src.colour.y,src.colour.z}});
     }
-    for (int i = 0; i < race_quality_.local_lights * 4; ++i) {
-        auto* lamp = bridge_.create_node<godot::OmniLight3D>("TrackLight");
-        lamp->set_color(lamp_colour);
-        lamp->set_param(godot::Light3D::PARAM_ENERGY, 4.f);
-        lamp->set_param(godot::Light3D::PARAM_RANGE, 18.f);
-        if (lamp_haze.is_valid()) {
-            auto* beam=bridge_.create_node<godot::MeshInstance3D>("DustCone",lamp);
-            beam->set_cast_shadows_setting(godot::GeometryInstance3D::SHADOW_CASTING_SETTING_OFF);
-            beam->set_mesh(lamp_haze);
+    std::stable_sort(candidates.begin(),candidates.end(),[](const auto& a,const auto& b){return a.score>b.score;});
+    godot::PackedVector4Array lights;
+    godot::PackedFloat32Array ranges;
+    godot::PackedColorArray colours;
+    for (const auto& c : candidates) {
+        bool nearby=false;
+        for (int i=0;i<lights.size();++i) {
+            const auto p=lights[i];
+            if (godot::Vector3(p.x,p.y,p.z).distance_squared_to(c.position)<4.f) { nearby=true; break; }
         }
-        lamp->hide();
-        local_lights_.push_back(lamp);
+        if (nearby) continue;
+        lights.push_back({c.position.x,c.position.y,c.position.z,c.energy});
+        ranges.push_back(c.range);
+        colours.push_back(c.colour);
+        if (lights.size() >= (race_quality_.shadows == 2 ? 8 : 4)) break;
     }
+    if (lights.is_empty() && particle_fire_.is_empty()) return;
+    particle_fire_=lights;
+    weather_lights_->call("set_fire", lights, ranges, colours);
+
 }
 
 void ServerRenderer::create_sun_shafts() {
     // Reverse-Z sky samples mask both the disk and the radial scattering behind opaque geometry.
-    const auto material = shader_material(R"(shader_type spatial;
+    const auto material = shader_material((std::string(R"(shader_type spatial;
 render_mode unshaded, blend_add, cull_disabled, depth_draw_never, depth_test_disabled, fog_disabled;
 uniform sampler2D depth_tex : hint_depth_texture, repeat_disable, filter_nearest;
 uniform vec3 sun_dir;
 uniform vec3 sun_color : source_color;
 uniform float intensity;
+uniform float glare;
+uniform float lens;
+uniform sampler2D light_history : filter_nearest, repeat_disable;
+uniform bool history_ready;
+uniform float sun_aperture = 1.0;
+)" ) + std::string(shaders::clouds) + R"(
 void vertex() { POSITION=vec4(VERTEX.xy,1.0,1.0); }
 void fragment() {
     vec4 projected=PROJECTION_MATRIX * vec4(mat3(VIEW_MATRIX)*sun_dir,0.0);
@@ -147,16 +173,27 @@ void fragment() {
     vec2 delta=light_uv-SCREEN_UV;
     float radius=length(delta*vec2(VIEWPORT_SIZE.x/VIEWPORT_SIZE.y,1.0));
     float strength=0.0;
-    if(projected.w>0.0 && radius<0.44 && all(greaterThan(light_uv,vec2(0.0))) && all(lessThan(light_uv,vec2(1.0)))) {
-        float disk=step(textureLod(depth_tex,light_uv,0.0).r,0.000001);
-        for(int i=1;i<=12;i++) {
+    if(projected.w>0.0 && (radius<0.44 || lens>0.0) && all(greaterThan(light_uv,vec2(0.0))) && all(lessThan(light_uv,vec2(1.0)))) {
+        vec2 tap=2.0/VIEWPORT_SIZE;
+        float disk=0.0;
+        for(int j=0;j<9;j++) {
+            vec2 offset=vec2(float(j%3-1),float(j/3-1))*tap;
+            disk+=step(textureLod(depth_tex,light_uv+offset,0.0).r,.000001)/9.0;
+        }
+        if(history_ready) disk=min(disk,texelFetch(light_history,ivec2(0),0).r);
+        disk*=sun_aperture;
+        disk*=1.0-cloud_opacity(INV_VIEW_MATRIX[3].xyz,sun_dir,TIME);
+        if (intensity>0.0) for(int i=1;i<=12;i++) {
             vec2 uv=SCREEN_UV+delta*(float(i)/13.0);
             strength+=step(textureLod(depth_tex,uv,0.0).r,0.000001);
         }
-        strength*=disk*(1.0-smoothstep(0.01,0.44,radius))*exp(-8.0*radius)/12.0;
+        vec2 ghost=0.5+(0.5-light_uv)*0.36;
+        float ghost_r=length((SCREEN_UV-ghost)*vec2(VIEWPORT_SIZE.x/VIEWPORT_SIZE.y,1.0));
+        strength=disk*(intensity*strength*(1.0-smoothstep(0.01,0.44,radius))*exp(-8.0*radius)/12.0
+            +glare*exp(-23.0*radius)+lens*exp(-50.0*ghost_r));
     }
-    ALBEDO=sun_color; ALPHA=strength*intensity;
-})");
+    ALBEDO=sun_color; ALPHA=strength;
+})").c_str());
     material->set_shader_parameter("sun_dir",light_->get_transform().basis.get_column(2).normalized());
     material->set_shader_parameter("sun_color",light_->get_color());
     material->set_shader_parameter("intensity",race_quality_.shafts==2 ? .12f : .075f);
@@ -174,20 +211,6 @@ void fragment() {
     shaft_overlay_->set_position({0,0,-3});
     shaft_overlay_->set_cast_shadows_setting(godot::GeometryInstance3D::SHADOW_CASTING_SETTING_OFF);
     shaft_overlay_->set_mesh(mesh);
-}
-
-void ServerRenderer::update_local_lights(const godot::Vector3& eye) {
-    const auto count = std::min(local_lights_.size(), light_positions_.size());
-    std::partial_sort(light_positions_.begin(), light_positions_.begin() + count,
-        light_positions_.end(), [&](const auto& a, const auto& b) {
-            return a.second.distance_squared_to(eye) < b.second.distance_squared_to(eye);
-        });
-    for (size_t i = 0; i < local_lights_.size(); ++i) {
-        const bool visible = classic_active() && classic_.view != 5 && i < count && light_positions_[i].second.distance_squared_to(eye) < 10000.f;
-        if (visible)
-            local_lights_[i]->set_position(light_positions_[i].second);
-        local_lights_[i]->set_visible(visible);
-    }
 }
 
 std::string ServerRenderer::filtered_surface_code(const std::string& source) const {
@@ -220,11 +243,28 @@ godot::Ref<godot::Shader> ServerRenderer::compiled_surface_shader(const std::str
     return shader;
 }
 
+void ServerRenderer::bind_vehicle_finish(const godot::Ref<godot::ShaderMaterial>& surface,
+                                         const MaterialSettings& settings) {
+    const auto tile = vehicle_finish_tile(godot::String::utf8(settings.texture_name.c_str()).to_lower());
+    if (tile >= 0) {
+        if (vehicle_finishes_.is_null())
+            vehicle_finishes_ = godot::ResourceLoader::get_singleton()->load("res://vehicle_finishes.png");
+        surface->set_shader_parameter("vehicle_finishes", vehicle_finishes_);
+        surface->set_shader_parameter("finish_tile", godot::Vector2(tile % 4, tile / 4));
+    }
+}
 void ServerRenderer::refresh_surface_shaders() {
-    for (const auto& [id, code] : material_shader_sources_)
-        materials_.at(id)->set_shader(compiled_surface_shader(code));
-    for (const auto& [id, entry] : instance_color_materials_)
+    for (const auto& [id, code] : material_shader_sources_) {
+        const auto& surface = materials_.at(id);
+        surface->set_shader(compiled_surface_shader(code));
+        if (classic_active())
+            bind_vehicle_finish(surface, surface_settings_.at(id));
+    }
+    for (const auto& [id, entry] : instance_color_materials_) {
         entry.material->set_shader(materials_.at(entry.source)->get_shader());
+        if (classic_active())
+            bind_vehicle_finish(entry.material, surface_settings_.at(entry.source));
+    }
 }
 
 bool ServerRenderer::test_graphics_quality() {
@@ -385,6 +425,8 @@ void ServerRenderer::set_instance_camera_hidden(InstanceHandle handle, bool hidd
     }
 }
 ServerRenderer::~ServerRenderer() {
+    activate_interior(nullptr);
+    if (weather_lights_) { memdelete(weather_lights_); weather_lights_ = nullptr; }
     while (!particle_systems_.empty())
         destroy_particles({particle_systems_.begin()->first});
     while (!instances_.empty())
@@ -488,9 +530,16 @@ InstanceHandle ServerRenderer::create_instance(MeshHandle mesh) {
     auto* node = bridge_.create_node<godot::MeshInstance3D>(
         "Mesh_" + godot::String::num_uint64(id), bridge_.model_parent());
     node->set_mesh(meshes_.at(model.mesh.value));
-    if (!enhanced_track_.empty() && parent && parent->get_child_count() == 1 &&
-        godot::String(parent->get_name()).to_lower().contains("flare"))
-        flare_offsets_[id] = node->get_aabb().get_center();
+    if (parent && !enhanced_track_.empty()) {
+        const auto name = godot::String(parent->get_name()).to_lower();
+        const auto part = mesh_materials_.find(mesh.value);
+        if (part != mesh_materials_.end() &&
+            surface_settings_.at(part->second).texture_name.find("/Tires/") != std::string::npos)
+            ground_wheels_.insert(id);
+        if (weather_lights_ && name.contains("headlite") && part != mesh_materials_.end() &&
+            surface_settings_.at(part->second).texture_name.starts_with("Cars/"))
+            weather_lights_->call("add_emitter", node);
+    }
     instances_.emplace(id, node);
     return {id};
 }
@@ -515,12 +564,6 @@ void ServerRenderer::publish_entity_frame() {
 }
 void ServerRenderer::apply_pose(InstanceHandle instance, const Transform& transform) {
     const auto pose = convert(original_coordinates_ ? original_object_to_godot(transform) : transform);
-    if (!flare_offsets_.empty() && static_instances_.contains(instance.value)) {
-        if (auto it = flare_offsets_.find(instance.value); it != flare_offsets_.end()) {
-            light_positions_.emplace_back(instance.value, pose.xform(it->second));
-            flare_offsets_.erase(it);
-        }
-    }
     if (!static_instances_.contains(instance.value)) {
         const auto cached =
             instance_poses_.try_emplace(instance.value, PoseHistory{pose, pose, {}}).first;
@@ -540,6 +583,7 @@ Result ServerRenderer::set_instance_mesh(InstanceHandle instance, MeshHandle mes
     if (target == instances_.end() || source == meshes_.end())
         return Result::not_found;
     target->second->set_mesh(source->second);
+    if (weather_lights_) weather_lights_->call("mesh_changed", target->second);
     bridge_.model(instance).mesh = mesh;
     if (const auto color = instance_color_materials_.find(instance.value);
         color != instance_color_materials_.end()) {
@@ -561,6 +605,7 @@ Result ServerRenderer::update_texture(TextureHandle texture, std::uint32_t width
     const auto image =
         godot::Image::create_from_data(width, height, false, godot::Image::FORMAT_RGBA8, pixels);
     target->second->update(image);
+    interior_texture_keys_.erase(texture.value);
     texture_sources_[texture.value] = image;
     if (world_textures_.contains(texture.value))
         refresh_world_texture(texture.value);
@@ -606,8 +651,19 @@ Result ServerRenderer::set_instance_vertex_color(InstanceHandle instance, std::u
                        (color & 255) / 255.f, ((color >> 24) & 255) / 255.f));
     return Result::ok;
 }
+void ServerRenderer::set_track_shadow_casting(InstanceHandle instance, bool enhanced) {
+    const auto part=mesh_materials_.find(bridge_.model(instance).mesh.value);
+    if (part==mesh_materials_.end()) return;
+    const auto& s=surface_settings_.at(part->second);
+    if (s.texture_name.starts_with("Tracks/") && s.depth_test && !s.billboard_y &&
+        (s.alpha_mode==AlphaMode::opaque || s.opaque_alpha_only))
+        instances_.at(instance.value)->set_cast_shadows_setting(enhanced
+            ? godot::GeometryInstance3D::SHADOW_CASTING_SETTING_DOUBLE_SIDED
+            : godot::GeometryInstance3D::SHADOW_CASTING_SETTING_ON);
+}
 void ServerRenderer::set_instance_static(InstanceHandle instance, bool is_static) {
     if (is_static) {
+        if (classic_active()) set_track_shadow_casting(instance,true);
         static_instances_.insert(instance.value);
         instance_poses_.erase(instance.value);
     } else
@@ -620,15 +676,17 @@ void ServerRenderer::reset_instance_interpolation(InstanceHandle instance) {
         found->second.previous = found->second.current;
 }
 void ServerRenderer::destroy_instance(InstanceHandle instance) {
-    if (!local_lights_.empty()) {
-        flare_offsets_.erase(instance.value);
-        std::erase_if(light_positions_, [&](const auto& p) { return p.first == instance.value; });
+    if (auto room = interiors_.find(instance.value); room != interiors_.end()) {
+        if (active_interior_ == &room->second) activate_interior(nullptr);
+        interiors_.erase(room);
     }
+    ground_wheels_.erase(instance.value);
     bridge_.retire(instance);
     static_instances_.erase(instance.value);
     instance_poses_.erase(instance.value);
     auto found = instances_.find(instance.value);
     if (found != instances_.end()) {
+        if (weather_lights_) weather_lights_->call("remove_emitter", found->second);
         bridge_.retire_mesh(found->second);
         instances_.erase(found);
     }
@@ -638,6 +696,7 @@ void ServerRenderer::destroy_instance(InstanceHandle instance) {
     }
 }
 void ServerRenderer::destroy_mesh(MeshHandle mesh) {
+    interior_mesh_keys_.erase(mesh.value);
     mesh_materials_.erase(mesh.value);
     auto found = meshes_.find(mesh.value);
     if (found != meshes_.end()) {
@@ -649,13 +708,62 @@ void ServerRenderer::update_camera(const Transform& transform, float fov) {
     if (!interpolation_enabled_)
         publish_entity_frame();
 }
+// Contact patches follow the visible wheel LOD, including replays and interpolated poses.
+void ServerRenderer::update_ground_contacts(const godot::Vector3& eye) {
+    using namespace godot;
+    if (!classic_active() || classic_.ground_contact <= 0 || tire_contact_image_.is_null()) return;
+    std::vector<std::pair<float, Color>> patches;
+    for (const auto id : ground_wheels_) {
+        const auto* mesh = instances_.at(id);
+        if (!mesh->is_visible_in_tree()) continue;
+        const auto transform = mesh->get_global_transform();
+        const auto bounds = mesh->get_aabb();
+        const auto centre = transform.xform(bounds.get_center());
+        const float distance = centre.distance_squared_to(eye);
+        if (distance > 32.f * 32.f) continue;
+        // The axle is local X. The cylindrical envelope stays stable as the tire spins.
+        const auto half = bounds.size * .5f;
+        const auto up = transform.basis[1];
+        const float height = std::abs(up.x) * half.x + std::hypot(up.y*half.y, up.z*half.z);
+        const float radius = std::clamp(height * 1.28f, .18f, .75f);
+        patches.emplace_back(distance, Color(centre.x, centre.y-height, centre.z, radius));
+    }
+    std::sort(patches.begin(), patches.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+    std::array<Color, 8> slots;
+    slots.fill(Color(0, 0, 0, 0));
+    size_t count = 0;
+    for (const auto& [distance, patch] : patches) {
+        const auto same_wheel = [&](const Color& p) {
+            return Vector3(p.r, p.g, p.b).distance_squared_to({patch.r, patch.g, patch.b}) < .20f;
+        };
+        if (std::any_of(slots.begin(), slots.begin()+count, same_wheel)) continue;
+        slots[count++] = patch;
+        if (count == slots.size()) break;
+    }
+    bool changed = false;
+    for (size_t i = 0; i < slots.size(); ++i) {
+        if (slots[i] == tire_contact_image_->get_pixel(i, 0)) continue;
+        tire_contact_image_->set_pixel(i, 0, slots[i]);
+        changed = true;
+    }
+    if (changed) tire_contact_texture_->update(tire_contact_image_);
+}
+
+void ServerRenderer::sync_preview_camera_lights() {
+    if (!camera_) return;
+    const auto eye = camera_->get_global_position();
+    update_ground_contacts(eye);
+    if (active_interior_) position_interior_lamps(eye);
+}
 void ServerRenderer::apply_camera(const Transform& transform, float fov) {
+    if (classic_active() && !cover_prepared_ && sky_.is_valid() && !static_instances_.empty())
+        prepare_track_cover();
     camera_fov_ = fov;
     camera_pose_.current =
         convert(original_coordinates_ ? original_camera_to_godot(transform) : transform);
-    if (!local_lights_.empty())
-        update_local_lights(camera_pose_.current.origin);
+    if (active_interior_) position_interior_lamps(camera_pose_.current.origin);
     if (!interpolation_enabled_) {
+        update_ground_contacts(camera_pose_.current.origin);
         camera_pose_.presented = camera_pose_.current;
         presented_camera_fov_ = fov;
         camera_->set_transform(camera_pose_.presented);
@@ -919,6 +1027,7 @@ void ServerRenderer::present_interpolated(double alpha) {
     const auto camera = camera_pose_.previous.interpolate_with(camera_pose_.current, weight);
     camera_pose_.presented = camera;
     camera_->set_transform(camera);
+    update_ground_contacts(camera.origin);
     presented_camera_fov_ = previous_camera_fov_ + (camera_fov_ - previous_camera_fov_) * weight;
     camera_->set_perspective(presented_camera_fov_, first_person_ ? .1f : scene_settings_.near_distance,
                                     scene_settings_.far_distance);
@@ -969,16 +1078,58 @@ std::string ServerRenderer::surface_shader(const MaterialSettings& settings, boo
         if (enabled)
             code += std::string("#define ") + name + "\n";
     };
-    const auto name = godot::String::utf8(settings.texture_name.c_str()).get_file().to_lower();
+    const auto path = godot::String::utf8(settings.texture_name.c_str()).to_lower();
+    const auto name = path.get_file();
     const bool world = settings.texture_name.starts_with("Tracks/") &&
                        settings.texture_name.find("/World/") != std::string::npos;
     const bool glass = name.contains("glass") || name.contains("windshield");
-    const bool rubber = name.contains("wheel") || name.contains("tire");
-    const bool paint = !rubber && !glass && (settings.vehicle_paint || settings.chrome_map.value);
+    const bool body_atlas = vehicle_finish_tile(path) >= 0;
+    const bool wheel = path.begins_with("cars/") && path.contains("/tires/");
+    const bool wheel_atlas = wheel && (name == "xwheels01.bmp" || name == "wheelsgar.bmp");
+    const bool lens = path.begins_with("cars/") && (name == "brak.bmp" || name == "xxbrak.bmp");
+    const bool paint = body_atlas || (!wheel && !glass && !lens && (settings.vehicle_paint || settings.chrome_map.value));
     const bool lit = enhanced && settings.depth_test && settings.alpha_mode != AlphaMode::additive &&
                      (!settings.billboard_y || world) &&
                      (settings.alpha_mode != AlphaMode::blend || world || paint || glass);
-    define(lit && rubber, "RW_RUBBER");
+    define(lit && settings.garage_material, "RW_GARAGE");
+    define(lit && settings.garage_material && (paint || glass || wheel_atlas || lens), "RW_ROOM_REFLECTION");
+    define(lit && !settings.garage_material, "RW_TRACK_LIGHT");
+    const auto surface = ground_materials_.find(name.utf8().get_data());
+    auto kind = surface != ground_materials_.end() ? surface->second : GroundKind::none;
+    // Preserve the basic material treatment for add-on tracks without an art profile.
+    if (ground_materials_.empty() && lit && world) {
+        if (name == "icrdbrdg.bmp") kind = GroundKind::ice;
+        else if (name.begins_with("grass") || name == "snow.bmp") kind = GroundKind::verge;
+        else if (name.contains("sidewalk") || name == "tunsdwlkint.bmp") kind = GroundKind::curb;
+        else if (name.contains("gravel") || name == "gravl.bmp" || name == "cobblestone.bmp" ||
+                 name == "sand.bmp" || name == "dsand.bmp" || name == "ground.bmp" ||
+                 name.begins_with("mineflor") || name.begins_with("valflor") || name == "cavflr.bmp")
+            kind = GroundKind::grit;
+        else if (name.contains("road") || name.begins_with("tunrd") || name.begins_with("tunfl") ||
+                 name.begins_with("statflr") || name.begins_with("mettunflr") || name == "rddrk.bmp" ||
+                 name == "tnrdshd.bmp" || name == "citrd.bmp" || name == "citstrt.bmp" ||
+                 name == "citalley.bmp" || name == "cinter.bmp" || name == "cstart.bmp" ||
+                 name == "splitrd.bmp" || name == "turn1.bmp" || name == "turn2.bmp" ||
+                 name == "turnb.bmp" || name == "turnt.bmp" || name == "start.bmp")
+            kind = GroundKind::pavement;
+    }
+    const bool ground = lit && world && !settings.billboard_y && kind != GroundKind::none;
+    define(ground, "RW_ROAD");
+    define(ground && !ground_materials_.empty() && kind != GroundKind::verge && kind != GroundKind::curb, "RW_COURSE");
+    define(kind == GroundKind::verge, "RW_SOFT_GROUND");
+    define(kind == GroundKind::sand, "RW_SAND");
+    define(kind == GroundKind::snow, "RW_SNOW");
+    define(kind == GroundKind::metal, "RW_METAL_FLOOR");
+    define(kind == GroundKind::stone, "RW_STONE");
+    define(kind == GroundKind::curb, "RW_CURB");
+    define(kind == GroundKind::ice, "RW_ICE");
+    define(kind == GroundKind::grit || kind == GroundKind::sand, "RW_AGGREGATE");
+    define(ground && enhanced_track_ == "dark forest" && name == "rddrk.bmp", "RW_TUNNEL_LANE");
+    define(lit && body_atlas, "RW_BODY_ATLAS");
+    define(lit && wheel, "RW_TIRE");
+    define(lit && wheel_atlas, "RW_WHEEL_ATLAS");
+    define(lit && lens, "RW_LENS");
+    define(lit && (paint || wheel || lens || glass), "RW_VEHICLE_FINISH");
     define(lit && glass, "RW_GLASS");
     define(lit && world && settings.billboard_y, "RW_LEAF");
     define(lit, "RW_ENHANCED");
@@ -1016,10 +1167,15 @@ MaterialHandle ServerRenderer::create_material(TextureHandle texture,
     if (settings.chrome_map.value && chrome == textures_.end())
         return {};
     trace_resource(FrameResource::material);
-    const auto source_code = surface_shader(settings, classic_active());
+    const bool enhanced = classic_active() || (settings.garage_material && graphics_settings_.pipeline == GraphicsPipeline::enhanced);
+    const auto source_code = surface_shader(settings, enhanced);
     godot::Ref<godot::ShaderMaterial> surface;
     surface.instantiate();
     surface->set_shader(compiled_surface_shader(source_code));
+    if (enhanced)
+        bind_vehicle_finish(surface, settings);
+    if (classic_active()) configure_cloud_shadow(surface);
+    bind_interior(surface);
     const auto world = world_texture(texture);
     surface->set_shader_parameter("diffuse_map", world);
     if (settings.chrome_map.value) {
@@ -1054,6 +1210,7 @@ MaterialHandle ServerRenderer::create_material(TextureHandle texture,
         chrome_materials_.insert(id);
     if (settings.billboard_y)
         billboard_materials_.insert(id);
+    material_diffuse_[id] = texture.value;
     material_textures_.emplace(id, world);
     material_shader_sources_.emplace(id, source_code);
     return {id};
@@ -1330,7 +1487,9 @@ MeshHandle ServerRenderer::write_dynamic_surface(MeshHandle existing,
     arrays.resize(godot::RenderingServer::ARRAY_MAX);
     arrays[godot::RenderingServer::ARRAY_VERTEX] = vertices;
     arrays[godot::RenderingServer::ARRAY_TEX_UV] = coordinates;
-    if (vertex_normals.is_empty() && !enhanced_track_.empty()) {
+    if (vertex_normals.is_empty() && (!enhanced_track_.empty() ||
+        (surface_settings_.contains(material.value) && surface_settings_.at(material.value).garage_material &&
+         graphics_settings_.pipeline == GraphicsPipeline::enhanced))) {
         vertex_normals.resize(vertices.size());
         for (size_t i = 0; i < indices.size(); i += 3) {
             const auto a = indices[i], b = indices[i + 1], c = indices[i + 2];
@@ -1379,6 +1538,12 @@ MeshHandle ServerRenderer::write_dynamic_surface(MeshHandle existing,
         existing = {next_handle_++};
         meshes_.emplace(existing.value, geometry);
     }
+    const auto& settings=surface_settings_.at(material.value);
+    if (settings.garage_material || settings.texture_name.starts_with("Tracks/")) {
+        uint64_t key=interior_hash(1469598103934665603ULL,positions.data(),positions.size_bytes());
+        key=interior_hash(key,uv.data(),uv.size_bytes());
+        interior_mesh_keys_[existing.value]=interior_hash(key,indices.data(),indices.size_bytes());
+    }
     mesh_materials_[existing.value] = material.value;
     return existing;
 }
@@ -1389,6 +1554,8 @@ void ServerRenderer::clear_sky() {
     }
     sky_.unref();
     sky_material_.unref();
+    still_sky_shader_.unref();
+    cloud_sky_shader_.unref();
 }
 Result ServerRenderer::configure_sky(std::span<const Vec3> positions,
                                      std::span<const std::array<float, 2>> uv,
@@ -1399,12 +1566,15 @@ Result ServerRenderer::configure_sky(std::span<const Vec3> positions,
         positions.size() != uv.size() || indices.empty() || indices.size() % 3)
         return Result::invalid_argument;
     clear_sky();
+    sky_triangles_.clear();
+    const auto scale = original_sky_transform({}, scene_settings_.far_distance);
     std::ostringstream code;
     code << std::setprecision(std::numeric_limits<float>::max_digits10);
     code << "shader_type sky; uniform sampler2D "
             "original_texture:source_color,filter_linear,repeat_enable; uniform vec3 "
             "original_scale; uniform float camera_height; uniform bool hemisphere; uniform vec3 sky_tint : source_color; "
-            "uniform vec3 haze_tint : source_color; uniform float scatter; uniform float disk_energy;";
+            "uniform vec3 haze_tint : source_color; uniform float scatter; uniform float disk_energy; uniform float solar_radius; uniform float solar_halo; uniform bool ridge_enabled; uniform bool ridge_debug; uniform sampler2D ridge_map: filter_linear, repeat_enable;";
+    code << shaders::clouds;
     code << "vec3 hit_triangle(vec3 d,vec3 a,vec3 b,vec3 c){vec3 "
             "sc=original_scale;a=a*sc-vec3(0,camera_height,0);b=b*sc-vec3(0,camera_height,0);c=c*"
             "sc-vec3(0,camera_height,0);vec3 e=b-a;vec3 f=c-a;vec3 p=cross(d,f);float "
@@ -1412,7 +1582,9 @@ Result ServerRenderer::configure_sky(std::span<const Vec3> positions,
             "q=cross(t,e);float v=dot(d,q)/k;float "
             "distance=dot(f,q)/k;if(u<0.0||v<0.0||u+v>1.0||distance<=0.0)return vec3(-1);return "
             "vec3(distance,u,v);}";
-    code << "void sky(){vec3 d=vec3(EYEDIR.x,EYEDIR.y,-EYEDIR.z);float nearest=1e20;vec2 "
+    const auto sky_preamble = code.str();
+    code.str({});
+    code << "vec3 d=vec3(EYEDIR.x,EYEDIR.y,-EYEDIR.z);float nearest=1e20;vec2 "
             "tc=vec2(0);vec3 h;";
     const auto vertex = [&](Vec3 p) { code << "vec3(" << p.x << "," << p.y << "," << p.z << ")"; };
     const auto coordinate = [&](std::array<float, 2> p) {
@@ -1422,6 +1594,11 @@ Result ServerRenderer::configure_sky(std::span<const Vec3> positions,
         const auto a = indices[i], b = indices[i + 1], c = indices[i + 2];
         if (a >= positions.size() || b >= positions.size() || c >= positions.size())
             return Result::invalid_argument;
+        for (auto index : {a,b,c}) {
+            const auto p=positions[index];
+            sky_triangles_.push_back({{p.x*scale.basis[0].x,p.y*scale.basis[1].y-scene_settings_.camera_height,
+                -p.z*scale.basis[2].z},{uv[index][0],uv[index][1]}});
+        }
         code << "h=hit_triangle(d,";
         vertex(positions[a]);
         code << ",";
@@ -1440,6 +1617,8 @@ Result ServerRenderer::configure_sky(std::span<const Vec3> positions,
             "texel=1.0/"
             "vec2(textureSize(original_texture,0));COLOR=texture(original_texture,vec2(tc.x,clamp("
             "tc.y,.5*texel.y,1.0-.5*texel.y))).rgb;";
+    code << "float ridge=ridge_enabled?texture(ridge_map,vec2(tc.x,0.5)).r:0.0;"
+            "float aperture=ridge_enabled?smoothstep(ridge,ridge+.025,tc.y):1.0;";
     code << "if(AT_CUBEMAP_PASS && hemisphere){vec3 hemi=mix(haze_tint*0.32,sky_tint,"
             "smoothstep(-0.65,0.85,EYEDIR.y));COLOR=mix(hemi,COLOR,0.55*smoothstep(-0.2,0.4,EYEDIR.y));}"
             "float altitude=clamp(EYEDIR.y,0.0,1.0);"
@@ -1450,12 +1629,38 @@ Result ServerRenderer::configure_sky(std::span<const Vec3> positions,
             "COLOR=mix(COLOR,air*(0.75+0.25*mu*mu),extinction);"
             "if(LIGHT0_ENABLED && disk_energy>0.0){float angle=acos(mu);"
             "float mie=0.028/pow(max(0.08,1.49-1.4*mu),1.5);"
-            "COLOR+=LIGHT0_COLOR*disk_energy*(2.5*(1.0-smoothstep(.006,.011,angle))+scatter*mie);}";
-    code << "}";
+            "COLOR+=LIGHT0_COLOR*disk_energy*(aperture*(3.8*(1.0-smoothstep(.8*solar_radius,solar_radius,angle))+solar_halo*exp(-angle/(solar_radius*3.4))+scatter*mie));}";
+    const auto panorama = code.str();
+    still_sky_shader_.instantiate();
+    still_sky_shader_->set_code(godot::String((sky_preamble+"void sky(){"+panorama+"if(ridge_debug) COLOR=vec3(aperture);}").c_str()));
+
+    // Filter smooth density and silver lining at half resolution; preserve the native panorama and disk.
+    auto cloud_header = sky_preamble;
+    cloud_header.insert(cloud_header.find(';')+1, " render_mode use_half_res_pass;");
+    const auto cloud_code = cloud_header + R"(
+void sky() {
+    if (AT_HALF_RES_PASS) {
+        vec3 lighting = LIGHT0_ENABLED ? LIGHT0_DIRECTION : vec3(0.0,1.0,0.0);
+        COLOR = vec3(cloud_volume(POSITION,EYEDIR,lighting,TIME),0.0);
+        ALPHA = 1.0;
+    } else {
+)" + panorama + R"(
+        vec3 shade = mix(haze_tint,sky_tint,.38)*.68;
+        float sunlit = LIGHT0_ENABLED ? max(LIGHT0_DIRECTION.y,0.0) : 0.0;
+        vec3 sunlight = LIGHT0_ENABLED && disk_energy>0.0 ? LIGHT0_COLOR : vec3(0.0);
+        float lit=HALF_RES_COLOR.g;
+        float rim=pow(max(mu,0.0),12.0)*lit*.60;
+        vec3 cloud_colour=shade*(.75+.38*lit)+sunlight*(.10+lit*(.40+.36*sunlit)+rim);
+        COLOR=mix(COLOR,cloud_colour,aperture*HALF_RES_COLOR.r);
+        if(ridge_debug) COLOR=vec3(aperture);
+    }
+})";
     sky_.instantiate();
-    sky_material_ = shader_material(godot::String(code.str().c_str()));
+    cloud_sky_shader_.instantiate();
+    cloud_sky_shader_->set_code(godot::String(cloud_code.c_str()));
+    sky_material_.instantiate();
+    sky_material_->set_shader(vfx_active() && classic_.clouds ? cloud_sky_shader_ : still_sky_shader_);
     sky_material_->set_shader_parameter("original_texture", texture->second);
-    const auto scale = original_sky_transform({}, scene_settings_.far_distance);
     server_->material_set_param(
         sky_material_->get_rid(), "original_scale",
         godot::Vector3(scale.basis[0].x, scale.basis[1].y, scale.basis[2].z));
@@ -1514,29 +1719,59 @@ ParticleSystemHandle ServerRenderer::allocate_particles(std::uint32_t capacity,
     if (new_process)
         process_entry->second.instantiate();
     system.process_material.instantiate();
-    auto [draw_entry, new_draw] = particle_draw_shaders_.try_emplace(std::pair{capacity, tire});
-    if (new_draw)
-        draw_entry->second.instantiate();
+    system.atlas = texture->second;
+    system.lower_atlas = tire || lower_atlas;
     system.draw_material.instantiate();
     const auto count = std::to_string(capacity);
     const std::string process =
         "shader_type particles; render_mode disable_velocity; uniform vec4 slot_position[" + count +
         "]; uniform vec4 slot_color[" + count + "]; uniform vec4 slot_data[" + count +
-        "]; void start(){VELOCITY=vec3(0.0);} void process(){int "
-        "i=int(INDEX);TRANSFORM=mat4(1.0);TRANSFORM[3]=vec4(slot_position[i].xyz,1.0);COLOR=slot_"
-        "color[i];CUSTOM=slot_data[i];ACTIVE=true;}";
+        "]; uniform bool volume_draw;\n"
+        "void start(){ VELOCITY=vec3(0.0); }\n"
+        "void process(){\n"
+        "    int i=int(INDEX); TRANSFORM=mat4(1.0); TRANSFORM[3].xyz=slot_position[i].xyz;\n"
+        "    COLOR=slot_color[i]; CUSTOM=slot_data[i]; ACTIVE=true;\n"
+        "    if (volume_draw && int(CUSTOM.w)==8) {\n"
+        "        float yaw=slot_position[i].w; vec3 axis=vec3(sin(yaw),0,cos(yaw));\n"
+        "        TRANSFORM[0].xyz=vec3(axis.z,0,-axis.x); TRANSFORM[2].xyz=axis;\n"
+        "    }\n"
+        "}";
     if (new_process)
         process_entry->second->set_code(godot::String(process.c_str()));
     system.process_material->set_shader(process_entry->second);
-    auto draw = shaders::shader_variant(shaders::original_particle,
-                                        std::string("#define RW_CUSTOM_GEOMETRY\n") +
-                                            (tire ? "#define RW_TIRE\n" : ""));
-    const auto vertex_entry = draw.find("void vertex()");
-    draw.insert(vertex_entry, "uniform vec4 slot_triangle_ab[" + count +
-                                  "]; uniform vec4 slot_triangle_c[" + count + "];\n");
-    if (new_draw)
-        draw_entry->second->set_code(godot::String(draw.c_str()));
-    system.draw_material->set_shader(draw_entry->second);
+    auto draw_shader = [&](bool enhanced) {
+        auto [entry, inserted] = particle_draw_shaders_.try_emplace(std::tuple{capacity, tire, enhanced});
+        if (inserted) {
+            auto draw = shaders::shader_variant(enhanced ? shaders::volume_particle : shaders::original_particle,
+                std::string("#define RW_CUSTOM_GEOMETRY\n") + (tire ? "#define RW_TIRE\n" : "") +
+                (enhanced ? "#define RW_VFX\n" : ""));
+            draw.insert(draw.find("void vertex()"), "uniform vec4 slot_triangle_ab[" + count +
+                        "]; uniform vec4 slot_triangle_c[" + count + "];\n");
+            entry->second.instantiate();
+            entry->second->set_code(godot::String(draw.c_str()));
+        }
+        return entry->second;
+    };
+    system.original_draw = draw_shader(false);
+    if (!enhanced_track_.empty()) {
+        system.enhanced_draw = draw_shader(true);
+        if (particle_volume_box_.is_null()) {
+            godot::PackedVector3Array corners;
+            for (int i = 0; i < 8; ++i)
+                corners.push_back({i & 1 ? 1.f : -1.f, i & 2 ? 1.f : -1.f, i & 4 ? 1.f : -1.f});
+            godot::PackedInt32Array faces;
+            for (int i : {0,1,2,1,3,2, 4,6,5,5,6,7, 0,2,4,2,6,4, 1,5,3,3,5,7,
+                          0,4,1,1,4,5, 2,3,6,3,7,6})
+                faces.push_back(i);
+            godot::Array box;
+            box.resize(godot::Mesh::ARRAY_MAX);
+            box[godot::Mesh::ARRAY_VERTEX] = corners;
+            box[godot::Mesh::ARRAY_INDEX] = faces;
+            particle_volume_box_.instantiate();
+            particle_volume_box_->add_surface_from_arrays(godot::Mesh::PRIMITIVE_TRIANGLES, box);
+        }
+    }
+    system.draw_material->set_shader(system.original_draw);
     system.draw_material->set_shader_parameter("original_texture", texture->second);
     if (tire || lower_atlas)
         server_->material_set_param(system.draw_material->get_rid(), "atlas_v", godot::Vector2(.609f, 1.0f));
@@ -1562,6 +1797,7 @@ ParticleSystemHandle ServerRenderer::allocate_particles(std::uint32_t capacity,
     system.node->set_explosiveness_ratio(1.0f);
     system.node->set_use_local_coordinates(false);
     system.node->set_fixed_fps(0);
+    system.node->set_cast_shadows_setting(godot::GeometryInstance3D::SHADOW_CASTING_SETTING_OFF);
     system.node->set_draw_order(godot::GPUParticles3D::DRAW_ORDER_VIEW_DEPTH);
     system.node->set_process_material(system.process_material);
     system.node->set_draw_passes(1);
@@ -1571,6 +1807,7 @@ ParticleSystemHandle ServerRenderer::allocate_particles(std::uint32_t capacity,
     system.node->set_emitting(true);
     const auto id = next_handle_++;
     particle_systems_.emplace(id, system);
+    if (system.enhanced_draw.is_valid()) configure_particle_material(particle_systems_.at(id));
     std::vector<ParticleDrawState> empty(capacity);
     update_particles({id}, empty);
     return {id};
@@ -1621,14 +1858,19 @@ Result ServerRenderer::update_particles(ParticleSystemHandle handle,
     for (std::size_t i = 0; i < particles.size(); ++i) {
         const auto& p = particles[i];
         const auto position = original_coordinates_ ? original_to_godot(p.position) : p.position;
-        positions[i] = {position.x, position.y, position.z, 1};
+        float yaw = 0;
+        if (p.medium == ParticleMedium::nitrous) {
+            const auto d = original_coordinates_ ? original_to_godot(p.direction) : p.direction;
+            yaw = std::atan2(d.x, d.z);
+        }
+        positions[i] = {position.x, position.y, position.z, yaw};
         if (p.active) {
             float radius = p.size;
             if (p.custom_triangle)
                 for (const auto vertex : p.triangle)
                     radius = std::max(radius, std::max(std::abs(vertex.x), std::abs(vertex.y)));
             const godot::Vector3 center(position.x, position.y, position.z),
-                extent(radius, radius, radius);
+                extent(radius * 2.6f + 2.f, radius * 2.6f + 2.f, radius * 2.6f + 2.f);
             const godot::AABB particle_bounds(center - extent, extent * 2.0f);
             bounds = has_bounds ? bounds.merge(particle_bounds) : particle_bounds;
             has_bounds = true;
@@ -1637,7 +1879,7 @@ Result ServerRenderer::update_particles(ParticleSystemHandle handle,
         colors[i] = {((color >> 16) & 255) / 255.0f, ((color >> 8) & 255) / 255.0f,
                      (color & 255) / 255.0f, p.active ? ((color >> 24) & 255) / 255.0f : 0.0f};
         data[i] = {p.active ? p.size : 0.0f, static_cast<float>(p.atlas_frame),
-                   static_cast<float>(i), p.custom_triangle ? 1.0f : 0.0f};
+                   static_cast<float>(i), 2.f * static_cast<int>(p.medium) + (p.custom_triangle ? 1.f : 0.f)};
         if (custom) {
             triangles_ab[i] = {p.triangle[0].x, p.triangle[0].y, p.triangle[1].x, p.triangle[1].y};
             triangles_c[i] = {p.triangle[2].x, p.triangle[2].y, 0, 0};
@@ -1669,6 +1911,7 @@ void ServerRenderer::destroy_particles(ParticleSystemHandle handle) {
     particle_systems_.erase(found);
 }
 void ServerRenderer::destroy_material(MaterialHandle material) {
+    material_diffuse_.erase(material.value);
     for (auto it = particle_warmups_.begin(); it != particle_warmups_.end();) {
         if (std::get<1>(it->first) != material.value) {
             ++it;
@@ -1690,6 +1933,7 @@ void ServerRenderer::destroy_material(MaterialHandle material) {
 
 }
 void ServerRenderer::destroy_texture(TextureHandle texture) {
+    interior_texture_keys_.erase(texture.value);
     texture_sources_.erase(texture.value);
     world_textures_.erase(texture.value);
     textures_.erase(texture.value);

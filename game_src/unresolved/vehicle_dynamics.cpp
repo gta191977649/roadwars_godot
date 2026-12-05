@@ -788,6 +788,7 @@ void VehicleDynamics::finish_race_update(float dt) {
         const bool full_brake = moving && state_.brake_amount >= 1.0f;
         const bool dust =
             step_effect_speed_ >= 1.0f && step_effect_contacts_[wheel].particle_dust != 0;
+        source.dust = dust;
         source.emitting = grounded && (slide || full_brake || dust);
         source.skid_enabled = grounded && (slide || full_brake);
         tire_audio_input_.any_skid = tire_audio_input_.any_skid || source.skid_enabled;

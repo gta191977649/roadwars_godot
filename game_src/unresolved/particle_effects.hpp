@@ -15,6 +15,7 @@ struct TireParticleSource {
     std::uint32_t color_argb{0xffb2b2b2u};
     bool skid_enabled{};
     std::uint32_t skid_color_argb{0xff191919u};
+    bool dust{};
 };
 struct ParticleSettings {
     bool burst{};
@@ -28,6 +29,7 @@ struct ParticleRenderState {
     float remaining_life{}, size{};
     std::uint32_t color_argb{}, atlas_frame{};
     bool active{};
+    bool dust{};
 };
 // Same numerical CRT generator as 005170b0. Seeded profiles choose a diagnostic
 // stream; live callers can borrow the race-owned shared draw callback.

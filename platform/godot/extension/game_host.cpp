@@ -207,6 +207,7 @@ void GameHost::_bind_methods() {
         godot::D_METHOD("competition_weapon_test_step", "delta", "slot", "nitrous"),
         &GameHost::competition_weapon_test_step);
     godot::ClassDB::bind_method(godot::D_METHOD("cycle_camera_view"), &GameHost::cycle_camera_view);
+    godot::ClassDB::bind_method(godot::D_METHOD("sync_preview_camera_lights"), &GameHost::sync_preview_camera_lights);
     godot::ClassDB::bind_method(godot::D_METHOD("set_camera_view_for_test", "view"), &GameHost::set_camera_view_for_test);
     godot::ClassDB::bind_method(godot::D_METHOD("get_camera_orbit_yaw"),
                                 &GameHost::get_camera_orbit_yaw);
@@ -1099,6 +1100,11 @@ LoadingTask GameHost::prepare_race() {
     if (race_->load(*resources_, options.track, options.vehicle, error, initial_tires) !=
         Result::ok)
         throw std::runtime_error(error);
+    // Wear follows the permanent forward course, including when racing in reverse.
+    RaceRoute ground_course;
+    std::string course_error;
+    if (ground_course.load(*resources_, options.track, course_error) == Result::ok)
+        renderer_->set_ground_course(ground_course, race_->collision());
     co_yield LoadingProgress{.1f, "LOADING TRACK"};
     // Explicit free-driving character selection; car/character selection remains
     // separate in the original game and will come from the recovered race setup.
@@ -1860,6 +1866,9 @@ void GameHost::cut_camera_to_target() {
 void GameHost::cycle_camera_view() {
     if (race_ && vehicle_ && !menu_ && !pause_menu_ && (!session_ || !session_->paused()))
         ++pending_camera_cycles_;
+}
+void GameHost::sync_preview_camera_lights() {
+    if (renderer_) renderer_->sync_preview_camera_lights();
 }
 void GameHost::set_camera_view_for_test(int view) {
     if (view < 0 || view > 3 || !race_ || !vehicle_)
@@ -2902,13 +2911,19 @@ godot::Dictionary GameHost::classic_graphics_debug(godot::Dictionary values) {
     g.enhanced = values.get("enhanced", g.enhanced);
     g.view = std::clamp(int(values.get("view", g.view)), 0, 7);
     g.filtering = std::clamp(int(values.get("filtering", g.filtering)), 0, 4);
+    g.reload = values.get("reload", false);
     g.save = values.get("save", false);
-    for (auto field : kClassicParameters) {
+    for (auto table : {std::span<const ClassicParameter>(kClassicParameters),
+                       std::span<const ClassicParameter>(kVfxParameters),
+                       std::span<const ClassicParameter>(kGroundParameters)})
+    for (auto field : table) {
         const float n = values.get(field.key, g.*field.member);
         if (std::isfinite(n)) g.*field.member = std::clamp(n, field.low, field.high);
         state[field.key] = g.*field.member;
     }
-    for (auto field : kClassicSwitches) {
+    for (auto table : {std::span<const ClassicSwitch>(kClassicSwitches),
+                       std::span<const ClassicSwitch>(kVfxSwitches)})
+    for (auto field : table) {
         g.*field.member = values.get(field.label, g.*field.member);
         state[field.label] = g.*field.member;
     }

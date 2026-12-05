@@ -3,6 +3,7 @@
 #include <godot_cpp/classes/config_file.hpp>
 #include <godot_cpp/classes/dir_access.hpp>
 #include <godot_cpp/classes/file_access.hpp>
+#include <godot_cpp/classes/resource_loader.hpp>
 #include <algorithm>
 #include <cmath>
 
@@ -15,7 +16,10 @@ Color colour(const ClassicGraphics::RGB& c) { return Color(c[0], c[1], c[2]); }
 void read_section(const ConfigFile& cfg, const String& track, ClassicGraphics& g) {
     if (!cfg.has_section(track))
         return;
-    for (auto field : kClassicParameters) {
+    for (auto table : {std::span<const ClassicParameter>(kClassicParameters),
+                       std::span<const ClassicParameter>(kVfxParameters),
+                       std::span<const ClassicParameter>(kGroundParameters)})
+    for (auto field : table) {
         const Variant value = cfg.get_value(track, field.key, g.*field.member);
         if (value.get_type() == Variant::FLOAT || value.get_type() == Variant::INT) {
             const float n = value;
@@ -42,7 +46,9 @@ void read_section(const ConfigFile& cfg, const String& track, ClassicGraphics& g
         if (value.get_type() == Variant::INT)
             target = std::clamp(int(value), lo, hi);
     };
-    for (auto field : kClassicSwitches)
+    for (auto table : {std::span<const ClassicSwitch>(kClassicSwitches),
+                       std::span<const ClassicSwitch>(kVfxSwitches)})
+    for (auto field : table)
         boolean(field.label, g.*field.member);
     boolean("sun_disc", g.sun_disc);
     integer("filtering", g.filtering, 0, 4);
@@ -50,6 +56,40 @@ void read_section(const ConfigFile& cfg, const String& track, ClassicGraphics& g
     integer("shadow_resolution", g.shadow_resolution, 512, 8192);
 }
 } // namespace
+bool ServerRenderer::vfx_active() const {
+    return classic_active() && classic_.vfx && classic_.view == 0 &&
+           server_->get_current_rendering_method() == "forward_plus";
+}
+
+void ServerRenderer::configure_particle_material(ParticleResources& pool) {
+    const bool volume = uses_particle_volumes() && pool.enhanced_draw.is_valid();
+    auto& mat = pool.draw_material;
+    const auto& shader = volume ? pool.enhanced_draw : pool.original_draw;
+    if (mat->get_shader() != shader) mat->set_shader(shader);
+    pool.process_material->set_shader_parameter("volume_draw", volume);
+    const auto& mesh = volume ? particle_volume_box_ : pool.geometry;
+    if (pool.node->get_draw_pass_mesh(0) != mesh) {
+        pool.node->set_draw_pass_mesh(0, mesh);
+        pool.node->set_material_override(volume ? mat : godot::Ref<godot::ShaderMaterial>{});
+    }
+    mat->set_shader_parameter("original_texture", pool.atlas);
+    mat->set_shader_parameter("atlas_v", pool.lower_atlas ? godot::Vector2(.609f, 1.f) : godot::Vector2(.218f, .609f));
+    if (!volume) return;
+    const float wind = classic_.wind_angle * .01745329252f;
+    mat->set_shader_parameter("plume_wind", godot::Vector2(std::cos(wind), std::sin(wind)) *
+        std::min(classic_.wind_speed, 4.f));
+    bind_track_cover(mat);
+    mat->set_shader_parameter("density_noise", weather_noise_);
+    mat->set_shader_parameter("particle_range", classic_.particle_range);
+    mat->set_shader_parameter("contact_fade", classic_.soft_particles ? classic_.soft_range : 0.f);
+    mat->set_shader_parameter("scatter_strength", classic_.lit_particles ? classic_.particle_light : 0.f);
+    mat->set_shader_parameter("volume_steps", race_quality_.shadows == 2 ? 14 : race_quality_.shadows == 1 ? 9 : 6);
+}
+
+void ServerRenderer::update_particle_materials() {
+    for (auto& [id, pool] : particle_systems_) configure_particle_material(pool);
+}
+
 void ServerRenderer::load_classic_profile() {
     using namespace godot;
     constexpr int distances[]{35, 90, 160}, resolutions[]{1024, 2048, 4096};
@@ -59,11 +99,62 @@ void ServerRenderer::load_classic_profile() {
     classic_.occlusion = race_quality_.shadows > 0;
     classic_.distance_fog = classic_.height_fog = race_quality_.fog > 0;
     classic_.bloom = race_quality_.glow > 0;
+    classic_.shafts = race_quality_.shafts > 0;
+    classic_.clouds = classic_.soft_particles = race_quality_.fog > 0;
+    classic_.cloud_shadows = race_quality_.shadows > 0;
+    classic_.particle_range = race_quality_.shadows == 0 ? 85.f :
+                              race_quality_.shadows == 2 ? 220.f : 170.f;
     const String track = String::utf8(enhanced_track_.c_str());
     Ref<ConfigFile> cfg;
     cfg.instantiate();
-    if (cfg->parse(kTrackEnvironments) == OK)
+    ground_grime_patch_ = {};
+    ground_materials_.clear();
+    ground_path_shape_ = {0.82f, 0.50f, 7.0f, 0.30f};
+    ground_edge_tint_ = {0.08f, 0.06f, 0.04f};
+    ground_wear_tint_ = {-0.16f, -0.16f, -0.16f};
+    ridge_samples_.clear();
+    ridge_texture_.unref();
+    if (cfg->parse(kTrackEnvironments) == OK) {
         read_section(*cfg.ptr(), track, classic_);
+        ground_path_shape_ = cfg->get_value(track, "ground_path_shape", ground_path_shape_);
+        ground_edge_tint_ = cfg->get_value(track, "ground_edge_tint", ground_edge_tint_);
+        ground_wear_tint_ = cfg->get_value(track, "ground_wear_tint", ground_wear_tint_);
+        for (auto [key, kind] : {std::pair{"pavement", GroundKind::pavement}, {"grit", GroundKind::grit},
+                {"sand", GroundKind::sand}, {"snow", GroundKind::snow}, {"ice", GroundKind::ice},
+                {"stone", GroundKind::stone}, {"metal", GroundKind::metal},
+                {"verge", GroundKind::verge}, {"curb", GroundKind::curb}}) {
+            const String names = cfg->get_value(track, String("ground_") + key, "");
+            for (const auto& stem : names.split(",", false))
+                ground_materials_[std::string(stem.strip_edges().utf8().get_data()) + ".bmp"] = kind;
+        }
+        if (cfg->has_section_key(track, "ground_grime_patch"))
+            ground_grime_patch_ = cfg->get_value(track, "ground_grime_patch");
+        const String horizon = cfg->get_value(track, "ridge_uv", "");
+        const auto bytes = horizon.hex_decode();
+        if (bytes.size() == 64) ridge_samples_ = bytes;
+        if (bytes.size() == 64)
+            ridge_texture_ = ImageTexture::create_from_image(Image::create_from_data(64, 1, false, Image::FORMAT_L8, bytes));
+    }
+    if (ground_layers_.is_null())
+        ground_layers_ = ResourceLoader::get_singleton()->load("res://ground_layers.png");
+    if (tire_contact_image_.is_null()) {
+        tire_contact_image_ = Image::create_empty(8, 1, false, Image::FORMAT_RGBAF);
+        tire_contact_image_->fill(Color(0, 0, 0, 0));
+        tire_contact_texture_ = ImageTexture::create_from_image(tire_contact_image_);
+    }
+    if (weather_noise_.is_null()) {
+        PackedByteArray bytes;
+        bytes.resize(256 * 256);
+        uint32_t seed = 7193;
+        auto* pixels = bytes.ptrw();
+        for (int i = 0; i < bytes.size(); ++i) {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            pixels[i] = static_cast<uint8_t>(seed >> 24);
+        }
+        weather_noise_ = ImageTexture::create_from_image(Image::create_from_data(256, 256, false, Image::FORMAT_L8, bytes));
+    }
     cfg.instantiate();
     if (FileAccess::file_exists(kOverrides) && cfg->load(kOverrides) == OK)
         read_section(*cfg.ptr(), track, classic_);
@@ -77,11 +168,16 @@ void ServerRenderer::save_classic_profile() {
         return;
     }
     const String track = String::utf8(enhanced_track_.c_str());
-    for (auto field : kClassicParameters)
+    for (auto table : {std::span<const ClassicParameter>(kClassicParameters),
+                       std::span<const ClassicParameter>(kVfxParameters),
+                       std::span<const ClassicParameter>(kGroundParameters)})
+    for (auto field : table)
         cfg->set_value(track, field.key, classic_.*field.member);
     for (auto field : kClassicColours)
         cfg->set_value(track, field.key, colour(classic_.*field.member).to_html(false));
-    for (auto field : kClassicSwitches)
+    for (auto table : {std::span<const ClassicSwitch>(kClassicSwitches),
+                       std::span<const ClassicSwitch>(kVfxSwitches)})
+    for (auto field : table)
         cfg->set_value(track, field.label, classic_.*field.member);
     cfg->set_value(track, "ao_quality", classic_.ao_quality);
     cfg->set_value(track, "filtering", classic_.filtering);
@@ -91,9 +187,91 @@ void ServerRenderer::save_classic_profile() {
         ? "Track profile saved" : "Could not save track profile";
 }
 
+void ServerRenderer::configure_clouds(const godot::Ref<godot::ShaderMaterial>& mat) const {
+    const auto& g = classic_;
+    const float angle = g.wind_angle * .017453293f;
+    mat->set_shader_parameter("cloud_layer", godot::Vector4(vfx_active() && g.clouds ? g.cloud_cover : 0.f,
+        g.cloud_density, g.cloud_altitude, g.cloud_scale));
+    mat->set_shader_parameter("weather_noise_map", weather_noise_);
+    mat->set_shader_parameter("cloud_depth", g.cloud_thickness);
+    mat->set_shader_parameter("march_steps", race_quality_.fog >= 2 ? 12 : 6);
+    mat->set_shader_parameter("cloud_wind", godot::Vector2(std::cos(angle),std::sin(angle)) * g.wind_speed);
+}
+void ServerRenderer::bind_track_cover(const godot::Ref<godot::ShaderMaterial>& mat) const {
+    mat->set_shader_parameter("has_cover",cover_texture_.is_valid());
+    if (cover_texture_.is_valid()) {
+        mat->set_shader_parameter("cover_bounds",cover_bounds_);
+        mat->set_shader_parameter("cover_map",cover_texture_);
+    }
+}
+void ServerRenderer::configure_cloud_shadow(const godot::Ref<godot::ShaderMaterial>& mat) const {
+    configure_clouds(mat);
+    bind_track_cover(mat);
+    bind_interior(mat);
+    mat->set_shader_parameter("ground_course_bounds", ground_bounds_);
+    mat->set_shader_parameter("ground_course_cells", ground_cells_);
+    mat->set_shader_parameter("ground_course_lines", ground_lines_);
+    mat->set_shader_parameter("ground_path_shape", ground_path_shape_);
+    mat->set_shader_parameter("ground_edge_tint", ground_edge_tint_);
+    mat->set_shader_parameter("ground_wear_tint", ground_wear_tint_);
+    mat->set_shader_parameter("ground_layers", ground_layers_);
+    mat->set_shader_parameter("tire_contacts", tire_contact_texture_);
+    mat->set_shader_parameter("ground_grime_patch", ground_grime_patch_);
+    mat->set_shader_parameter("ground_blend", godot::Vector4(classic_.ground_detail, classic_.ground_tiling,
+        classic_.ground_macro, classic_.ground_wear));
+    mat->set_shader_parameter("ground_finish", godot::Vector3(std::min(classic_.ground_rough_min, classic_.ground_rough_max),
+        std::max(classic_.ground_rough_min, classic_.ground_rough_max), classic_.ground_contact));
+    const auto indoor=colour(classic_.ambient_colour).srgb_to_linear() * (classic_.ambient ? classic_.indoor_fill : 0.f);
+    mat->set_shader_parameter("indoor_ambient", indoor.linear_to_srgb());
+    mat->set_shader_parameter("cloud_shadow_strength", vfx_active() && classic_.sunlight && classic_.cloud_shadows && classic_.clouds
+        ? classic_.cloud_shade : 0.f);
+    if (light_) mat->set_shader_parameter("weather_sun", light_->get_transform().basis.get_column(2).normalized());
+}
+float ServerRenderer::sun_aperture() const {
+    if (!light_ || ridge_samples_.size()!=64) return 1.f;
+    const auto dir = light_->get_transform().basis.get_column(2).normalized();
+    float nearest=1e20f, aperture=0.f;
+    for (size_t i=0;i+2<sky_triangles_.size();i+=3) {
+        const auto& a=sky_triangles_[i];
+        const auto& b=sky_triangles_[i+1];
+        const auto& c=sky_triangles_[i+2];
+        const auto e=b.position-a.position, f=c.position-a.position, p=dir.cross(f);
+        const float det=e.dot(p);
+        if (std::abs(det)<1e-6f) continue;
+        const auto t=-a.position, q=t.cross(e);
+        const float u=t.dot(p)/det, v=dir.dot(q)/det, distance=f.dot(q)/det;
+        if (u<0 || v<0 || u+v>1 || distance<=0 || distance>=nearest) continue;
+        nearest=distance;
+        const auto uv=a.uv*(1-u-v)+b.uv*u+c.uv*v;
+        const float sample=64.f*(uv.x-std::floor(uv.x))-.5f;
+        const int bin=static_cast<int>(std::floor(sample));
+        const float ridge=std::lerp(float(ridge_samples_[(bin+64)%64]),float(ridge_samples_[(bin+65)%64]),
+            sample-bin)/255.f;
+        aperture=std::clamp((uv.y-ridge)/.025f,0.f,1.f);
+    }
+    return aperture*aperture*(3-2*aperture);
+}
+
 void ServerRenderer::update_classic_sky() {
     if (sky_material_.is_null()) return;
+    const bool moving = vfx_active() && classic_.clouds && classic_.cloud_cover > 0;
+    const auto& shader = moving ? cloud_sky_shader_ : still_sky_shader_;
+    if (sky_.is_valid()) {
+        const auto size = moving ? godot::Sky::RADIANCE_SIZE_64 : godot::Sky::RADIANCE_SIZE_256;
+        if (sky_->get_radiance_size() != size) sky_->set_radiance_size(size);
+    }
+    if (sky_material_->get_shader() != shader) sky_material_->set_shader(shader);
+    configure_clouds(sky_material_);
+    sky_material_->set_shader_parameter("ridge_map", ridge_texture_);
+    sky_material_->set_shader_parameter("ridge_enabled", ridge_texture_.is_valid());
+    sky_material_->set_shader_parameter("solar_radius", classic_.solar_radius);
+    sky_material_->set_shader_parameter("solar_halo", classic_.solar_halo);
+    sky_material_->set_shader_parameter("ridge_debug", vfx_active() && classic_.ridge_debug);
     const bool active = classic_active();
+    if (shaft_overlay_) {
+        auto* shafts=godot::Object::cast_to<godot::ShaderMaterial>(shaft_overlay_->get_mesh()->surface_get_material(0).ptr());
+        shafts->set_shader_parameter("sun_aperture",active ? sun_aperture() : 1.f);
+    }
     sky_material_->set_shader_parameter("sky_tint", colour(classic_.sky_colour));
     sky_material_->set_shader_parameter("haze_tint", colour(classic_.fog_colour));
     sky_material_->set_shader_parameter("hemisphere", active);
@@ -120,8 +298,8 @@ void ServerRenderer::reset_classic_environment() {
     }
     light_->set_shadow(false);
     light_->set_param(Light3D::PARAM_SPECULAR, 1);
+    if (weather_lights_) weather_lights_->call("disable");
     if (shaft_overlay_) shaft_overlay_->hide();
-    for (auto* lamp : local_lights_) lamp->hide();
 }
 
 void ServerRenderer::update_classic_environment() {
@@ -141,8 +319,10 @@ void ServerRenderer::update_classic_environment() {
     light_->set_blend_splits(true);
     light_->set_param(Light3D::PARAM_SHADOW_MAX_DISTANCE,g.shadow_distance);
     light_->set_param(Light3D::PARAM_SHADOW_BLUR,g.shadow_softness);
-    light_->set_param(Light3D::PARAM_SHADOW_BIAS,.025f);
-    light_->set_param(Light3D::PARAM_SHADOW_NORMAL_BIAS,.65f);
+    // Long, nearly grazing road triangles need enough receiver separation for
+    // the filtered cascade taps to agree even as the camera crosses a shadow texel.
+    light_->set_param(Light3D::PARAM_SHADOW_BIAS,.10f);
+    light_->set_param(Light3D::PARAM_SHADOW_NORMAL_BIAS,1.20f);
     server_->directional_shadow_atlas_set_size(g.shadow_resolution,false);
     server_->directional_soft_shadow_filter_set_quality(g.shadow_softness == 0 ? RS::SHADOW_QUALITY_HARD : RS::SHADOW_QUALITY_SOFT_LOW);
     environment_->set_ambient_source(indirect && g.ambient ? Environment::AMBIENT_SOURCE_SKY : Environment::AMBIENT_SOURCE_DISABLED);
@@ -151,12 +331,15 @@ void ServerRenderer::update_classic_environment() {
     environment_->set_ambient_light_energy(g.ambient_intensity);
     environment_->set_reflection_source(indirect && g.reflections ? Environment::REFLECTION_SOURCE_SKY : Environment::REFLECTION_SOURCE_DISABLED);
     environment_->set_fog_mode(Environment::FOG_MODE_EXPONENTIAL);
-    environment_->set_fog_enabled(beauty && (g.distance_fog || g.height_fog));
+    const bool mist = beauty && g.atmosphere && g.height_fog && g.mist_depth > 0 && g.height_density > 0;
+    const bool volume = forward && vfx_active() && mist;
+    const bool height_fallback = mist && !volume;
+    environment_->set_fog_enabled(beauty && ((g.distance_fog && g.fog_density > 0) || height_fallback));
     environment_->set_fog_density(g.distance_fog ? g.fog_density : 0);
     environment_->set_fog_height(g.fog_height);
-    environment_->set_fog_height_density(g.height_fog ? g.height_density : 0);
+    environment_->set_fog_height_density(height_fallback ? g.height_density : 0);
     environment_->set_fog_light_color(colour(g.fog_colour));
-    environment_->set_fog_aerial_perspective(g.atmosphere ? .18f : 0);
+    environment_->set_fog_aerial_perspective(0);
     environment_->set_fog_sky_affect(0);
     environment_->set_tonemapper(g.tonemap && beauty ? Environment::TONE_MAPPER_ACES : Environment::TONE_MAPPER_LINEAR);
     environment_->set_tonemap_exposure(beauty && g.tonemap ? g.exposure : 1.f);
@@ -171,10 +354,12 @@ void ServerRenderer::update_classic_environment() {
         environment_->set_ssao_intensity(g.ao_intensity);
         environment_->set_ssao_direct_light_affect(.08f);
         server_->environment_set_ssao_quality(static_cast<RS::EnvironmentSSAOQuality>(g.ao_quality),true,.5f,2,35,90);
-        environment_->set_volumetric_fog_enabled(beauty && g.atmosphere && race_quality_.shafts);
+        // Only weather volumes contribute extinction. A lamp illuminates the
+        // existing medium and cannot introduce additional density as cars overlap.
+        environment_->set_volumetric_fog_enabled(volume);
         environment_->set_volumetric_fog_length(80.f);
-        environment_->set_volumetric_fog_density(g.scattering*.012f);
-        environment_->set_volumetric_fog_anisotropy(.65f);
+        environment_->set_volumetric_fog_density(0.f);
+        environment_->set_volumetric_fog_anisotropy(.22f);
         environment_->set_volumetric_fog_albedo(colour(g.fog_colour));
         environment_->set_volumetric_fog_sky_affect(.05f);
     }
@@ -185,27 +370,58 @@ void ServerRenderer::update_classic_environment() {
     if (g.view == 7) draw = RS::VIEWPORT_DEBUG_DRAW_SSAO;
     server_->viewport_set_debug_draw(viewport_, draw);
     update_classic_sky();
+    for (const auto& [id, mat] : materials_) configure_cloud_shadow(mat);
+    for (const auto& [id, entry] : instance_color_materials_) configure_cloud_shadow(entry.material);
     if (shaft_overlay_) {
         shaft_overlay_->set_visible(beauty && g.atmosphere && g.sunlight && g.scattering > 0);
         auto* shader = Object::cast_to<ShaderMaterial>(shaft_overlay_->get_mesh()->surface_get_material(0).ptr());
         shader->set_shader_parameter("sun_dir",light_->get_transform().basis.get_column(2).normalized());
         shader->set_shader_parameter("sun_color",colour(g.sun_colour));
-        shader->set_shader_parameter("intensity",g.scattering*.35f);
+        const bool modern = vfx_active();
+        configure_clouds(shader);
+        const float shafts = (modern ? g.shafts : race_quality_.shafts > 0) && g.atmosphere
+            ? (modern ? g.shaft_energy : g.scattering*.35f) : 0.f;
+        const float glare = modern && g.glare ? g.glare_energy : 0.f;
+        const float lens = modern && g.flare ? g.glare_energy*.22f : 0.f;
+        shaft_overlay_->set_visible(beauty && g.sunlight && (shafts+glare+lens > 0));
+        shader->set_shader_parameter("glare",glare);
+        shader->set_shader_parameter("lens",lens);
+        shader->set_shader_parameter("intensity",shafts);
     }
-    for (auto* lamp : local_lights_) {
-        lamp->set_color(colour(g.lamp_colour));
-        if (auto* beam = Object::cast_to<MeshInstance3D>(lamp->get_child_count() ? lamp->get_child(0) : nullptr)) {
-            beam->set_visible(beauty && g.atmosphere);
-            auto* shader = Object::cast_to<ShaderMaterial>(beam->get_mesh()->surface_get_material(0).ptr());
-            shader->set_shader_parameter("lamp_color",colour(g.lamp_colour));
-        }
+    if (weather_lights_) {
+        godot::Dictionary settings;
+        for (auto field : kVfxParameters) settings[field.key] = g.*field.member;
+        for (auto field : kVfxSwitches) settings[field.label] = g.*field.member;
+        settings["mist_density"] = volume ? g.height_density : 0.f;
+        settings["mist_height"] = g.fog_height;
+        settings["mist_depth"] = g.mist_depth;
+        settings["mist_colour"] = colour(g.fog_colour);
+        settings["mist_noise"] = weather_noise_;
+        settings["fog_density"] = g.distance_fog ? g.fog_density : 0.f;
+        settings["active"] = classic_active() && g.vfx && g.view == 0;
+        settings["timing"] = g.show_vfx_timing;
+        settings["budget"] = race_quality_.local_lights * 2;
+        settings["sun_visible"] = g.sunlight && g.sun_disc;
+        weather_lights_->call("configure", settings, light_, shaft_overlay_);
     }
-    update_local_lights(camera_pose_.current.origin);
 }
 
 void ServerRenderer::sync_classic_controls() {
     using namespace godot;
     if (enhanced_track_.empty() || environment_.is_null()) return;
+    if (classic_.show_vfx_timing && weather_lights_)
+        classic_.visibility_gpu_ms = weather_lights_->call("visibility_gpu_ms");
+    if (classic_.reload) {
+        const auto prior = classic_;
+        classic_ = {};
+        classic_.enhanced = prior.enhanced;
+        classic_.track = prior.track;
+        classic_.view = prior.view;
+        classic_.show_vfx_timing = prior.show_vfx_timing;
+        load_classic_profile();
+        classic_.changed = true;
+        classic_.status = "Track profile reloaded";
+    }
     if (classic_.changed) {
         classic_.changed = false;
         const bool active = classic_active();
@@ -218,13 +434,18 @@ void ServerRenderer::sync_classic_controls() {
             refresh_surface_shaders();
             applied_filtering_ = filtering;
         }
+        if (last_classic_active_ != active)
+            for (auto id : static_instances_) set_track_shadow_casting({id},active);
         if (active) {
             configure_enhanced_lighting(scene_settings_.far_distance,true);
+            if (interiors_.contains(0)) activate_interior(&interiors_.at(0));
         } else if (last_classic_active_) {
+            activate_interior(nullptr);
             reset_classic_environment();
             configure_scene(scene_settings_);
             update_classic_sky();
         }
+        update_particle_materials();
         last_classic_active_ = active;
     }
     if (classic_.save) {

@@ -2,5 +2,7 @@
 #include <string_view>
 namespace roadwars::shaders {
 inline constexpr std::string_view original_surface = R"RWSHADER(@RW_SURFACE_SHADER@)RWSHADER";
+inline constexpr std::string_view clouds = R"RWSHADER(@RW_CLOUDS@)RWSHADER";
+inline constexpr std::string_view volume_particle = R"RWSHADER(@RW_VOLUME_PARTICLE@)RWSHADER";
 inline constexpr std::string_view original_particle = R"RWSHADER(@RW_PARTICLE_SHADER@)RWSHADER";
 } // namespace roadwars::shaders

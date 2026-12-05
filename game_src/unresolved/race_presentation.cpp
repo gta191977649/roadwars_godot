@@ -332,6 +332,7 @@ float RacePresentation::body_alignment_error() const {
     return error;
 }
 void RacePresentation::begin_replay_presentation() {
+    renderer_.set_effect_lights({});
     saved_replay_spins_.clear();
     saved_replay_spins_.push_back(wheel_spins_);
     for (const auto& visual : opponents_) saved_replay_spins_.push_back(visual.spins);
@@ -445,7 +446,7 @@ MaterialHandle RacePresentation::material(ResourceStore& resources, const std::s
         throw std::runtime_error("Texture upload failed: " + key);
     textures_.push_back(texture);
     auto settings = surface_settings(part, flags, transparency);
-    if (!part.texture.empty())
+    if (!part.texture.empty() || base.find("/Tires/") != std::string::npos)
         settings.texture_name = base + "/" + part.texture;
     if (chrome)
         settings.chrome_map = chrome_texture_;
@@ -759,6 +760,25 @@ Result RacePresentation::prepare_combat(ResourceStore& resources, const RaceSess
 Result RacePresentation::update_combat(ResourceStore& resources, const RaceSession& session,
                                        std::string& error) {
     std::size_t undefined_uv_slots{};
+    const bool needs_particle_atlas = !renderer_.uses_particle_volumes();
+    const bool lighting = renderer_.wants_effect_lights();
+    std::vector<EffectLight> lights;
+    const auto pool_light = [&](std::span<const ParticleRenderState> particles, float energy, float range, bool coloured_impact) {
+        if (!lighting) return;
+        Vec3 center{};
+        // These four halo colours follow the blue, amber, red and cyan impact atlas cells.
+        constexpr std::array<Vec3,4> hues{{{.30f,.52f,1.f}, {1.f,.76f,.22f}, {1.f,.18f,.12f}, {.24f,.71f,1.f}}};
+        Vec3 colour{};
+        unsigned count = 0;
+        for (const auto& p : particles) {
+            if (!p.active) continue;
+            center = add(center, p.position);
+            colour = add(colour, coloured_impact ? hues[std::min(p.atlas_frame,3u)] : Vec3{1.f,.57f,.22f});
+            ++count;
+        }
+        if (count) lights.push_back({{center.x/count,center.y/count,center.z/count},
+            energy * std::min(1.f, 4.f*count/std::max<size_t>(1,particles.size())),range,multiply(colour,1.f/count)});
+    };
     for (auto& [key, visual] : combat_particle_ids_)
         visual.submitted = false;
     const auto submit_states = [&](CombatParticleVisual& visual,
@@ -818,6 +838,15 @@ Result RacePresentation::update_combat(ResourceStore& resources, const RaceSessi
             const auto& particle = particles[index];
             ParticleDrawState state{particle.position, particle.size, particle.color_argb,
                                     particle.atlas_frame, particle.active};
+            if (alpha_mix) {
+                state.medium = ParticleMedium::soot;
+                if (key[0] == 6)
+                    state.medium = particle.dust ? ParticleMedium::dust : ParticleMedium::tire_smoke;
+            } else if (key[0] == 4 || key[0] == 10) {
+                state.medium = key[4] ? ParticleMedium::impact_ring : ParticleMedium::energy;
+            } else if (key[0] == 5) {
+                state.medium = ParticleMedium::flame;
+            }
             if (!triangles.empty()) {
                 state.size = 1;
                 state.triangle = triangles[index];
@@ -849,6 +878,7 @@ Result RacePresentation::update_combat(ResourceStore& resources, const RaceSessi
     }
     for (std::size_t i = 0; i < session.impact_pools().size(); ++i) {
         const auto& impact = session.impact_pools()[i];
+        if (impact.pool.active()) pool_light(impact.pool.particles(), 4.f, 9.f, true);
         const std::size_t kind = impact.scene ? 10 : 4;
         const auto slot = static_cast<std::size_t>(impact.slot);
         if (submit_particles({kind, impact.owner, slot, impact.projectile, 0},
@@ -863,6 +893,7 @@ Result RacePresentation::update_combat(ResourceStore& resources, const RaceSessi
     for (std::size_t i = 0; i < session.rear_blast_pools().size(); ++i)
         for (std::size_t n = 0; n < 5; ++n) {
             const auto& blast = session.rear_blast_pools()[i][n];
+            if (blast.primary_active()) pool_light(blast.primary_particles(), 9.f, 16.f, false);
             if (submit_particles({5, i, n, 0, 0}, blast.primary_particles(),
                                  "Textures/16ParticleFX.bmp", false, true,
                                  blast.primary_order()) != Result::ok ||
@@ -894,10 +925,11 @@ Result RacePresentation::update_combat(ResourceStore& resources, const RaceSessi
                 const bool matching = damage.fire_material(n) == (material_kind == 0);
                 ParticleDrawState state{particle.position, particle.size, particle.color_argb,
                                         particle.atlas_frame, particle.active && matching};
-                if (state.active && damage.atlas_frame(n, state.atlas_frame) != Result::ok) {
+                if (needs_particle_atlas && state.active && damage.atlas_frame(n, state.atlas_frame) != Result::ok) {
                     state.active = false;
                     ++undefined_uv_slots;
                 }
+                state.medium = material_kind == 0 ? ParticleMedium::flame : ParticleMedium::soot;
                 state.triangle = VehicleDamageParticles::triangle();
                 state.custom_triangle = true;
                 visible |= state.active;
@@ -953,11 +985,16 @@ Result RacePresentation::update_combat(ResourceStore& resources, const RaceSessi
             const auto& particle = pool.particles()[i];
             ParticleDrawState state{particle.position, particle.size, particle.color_argb,
                                     particle.atlas_frame, particle.active};
-            if (particle.active && pool.atlas_frame(i, state.atlas_frame) != Result::ok) {
+            if (needs_particle_atlas && particle.active && pool.atlas_frame(i, state.atlas_frame) != Result::ok) {
                 // Original raw frames4..9 have no initialized UV to reconstruct.
                 // Omit this undefined visual only, and report the gap explicitly below.
                 state.active = false;
                 ++undefined_uv_slots;
+            }
+            state.medium = pool.uses_tire_atlas() ? ParticleMedium::soot : ParticleMedium::energy;
+            if (key[0] == 2) {
+                state.medium = ParticleMedium::nitrous;
+                state.direction = particle.velocity;
             }
             if (pool.smoke_screen()) {
                 state.triangle = pool.screen_triangles()[i];
@@ -1041,6 +1078,7 @@ Result RacePresentation::update_combat(ResourceStore& resources, const RaceSessi
         if (submit(key, mesh, base, visual.pose, visual.visible) != Result::ok)
             return Result::unavailable;
         if (visual.muzzle_flash && visual.visible) {
+            if (lighting) lights.push_back({visual.pose.origin, 3.5f, 7.f});
             const auto id = combat_visual_ids_.at(key);
             for (const auto index : combat_visuals_[id].instances)
                 if (renderer_.set_instance_vertex_color(instances_[index].handle,
@@ -1127,12 +1165,15 @@ Result RacePresentation::update_combat(ResourceStore& resources, const RaceSessi
                     return Result::unavailable;
                 found = combat_particle_ids_.emplace(key, CombatParticleVisual{handle, 100}).first;
             }
+            if (lighting && !flames->particles.empty())
+                lights.push_back({flames->particles[flames->particles.size()/2].position, 4.f, 10.f});
             auto& states = prepare_particle_states(100);
             if (flames->particles.size() > states.size())
                 return Result::invalid_argument;
             for (std::size_t n = 0; n < flames->particles.size(); ++n) {
                 const auto& particle = flames->particles[n];
                 states[n] = {particle.position, 1, particle.color_argb, particle.atlas_frame, true};
+                states[n].medium = ParticleMedium::flame;
             }
             if (submit_states(found->second, states) != Result::ok)
                 return Result::unavailable;
@@ -1174,6 +1215,7 @@ Result RacePresentation::update_combat(ResourceStore& resources, const RaceSessi
             if (submit({i + 1, slot, kind, visual.index}, mesh, base, visual.pose,
                        visual.visible) != Result::ok)
                 return Result::unavailable;
+            if (lighting && flash && visual.visible) lights.push_back({visual.pose.origin, 3.5f, 7.f});
             if ((flash || (mounted && asset.descriptor->name == "Missile Jammer")) &&
                 visual.visible) {
                 const auto id = combat_visual_ids_.at({i + 1, slot, kind, visual.index});
@@ -1186,6 +1228,7 @@ Result RacePresentation::update_combat(ResourceStore& resources, const RaceSessi
             }
         }
     }
+    if (lighting) renderer_.set_effect_lights(lights);
     // Removed pools (including replay transitions) must still clear their last
     // submitted state. Pools present this tick already received their final data.
     for (auto& [key, visual] : combat_particle_ids_)
@@ -1544,8 +1587,11 @@ Result RacePresentation::update_tire_particles(std::span<const ParticleRenderSta
     if (!tire_particles_.value)
         return particles.empty() ? Result::ok : Result::unavailable;
     auto& states = prepare_particle_states();
-    for (const auto& p : particles)
-        states.push_back({p.position, p.size, p.color_argb, p.atlas_frame, p.active});
+    for (const auto& p : particles) {
+        ParticleDrawState state{p.position, p.size, p.color_argb, p.atlas_frame, p.active};
+        state.medium = p.dust ? ParticleMedium::dust : ParticleMedium::tire_smoke;
+        states.push_back(state);
+    }
     return renderer_.update_particles(tire_particles_, states);
 }
 void RacePresentation::set_skid_marks_visible(bool visible) {
@@ -1620,6 +1666,7 @@ Result RacePresentation::update_skid_marks(const std::array<SkidMarkEmitter, 4>&
     return Result::ok;
 }
 void RacePresentation::stop() {
+    renderer_.set_effect_lights({});
     opponents_.clear();
     vehicle_hierarchy_.reset();
     vehicle_angles_.reset();

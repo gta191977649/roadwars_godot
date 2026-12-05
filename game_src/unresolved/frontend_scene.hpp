@@ -72,6 +72,7 @@ class FrontendScene {
     ResourceStore& resources_;
     Renderer& renderer_;
     SceneSettings scene_settings_;
+    InstanceHandle lighting_owner_;
     bool loaded_{}, victory_{}, store_{}, victory_finished_{};
     bool chrome_enabled_{};
     TextureHandle chrome_texture_;

@@ -690,6 +690,15 @@ ImDrawData* DebugOverlay::frame(float width, float height, float delta, float dp
                 g.changed |= ImGui::Checkbox(field.label, &(g.*field.member));
             const char* filters[] = {"Trilinear", "2x", "4x", "8x", "16x"};
             g.changed |= ImGui::Combo("Anisotropic filtering", &g.filtering, filters, 5);
+            if (ImGui::CollapsingHeader("Ground surfaces")) {
+                g.changed |= ImGui::SliderFloat("Detail albedo intensity", &g.ground_detail, 0, 1);
+                g.changed |= ImGui::SliderFloat("Detail tiling (repeats/m)", &g.ground_tiling, .1f, 3);
+                g.changed |= ImGui::SliderFloat("Macro variation intensity", &g.ground_macro, 0, .65f);
+                g.changed |= ImGui::SliderFloat("Wear overlay intensity", &g.ground_wear, 0, 1);
+                g.changed |= ImGui::SliderFloat("Compacted roughness", &g.ground_rough_min, .12f, g.ground_rough_max);
+                g.changed |= ImGui::SliderFloat("Loose roughness", &g.ground_rough_max, g.ground_rough_min, 1);
+                g.changed |= ImGui::SliderFloat("Contact darkening intensity", &g.ground_contact, 0, 1);
+            }
             if (ImGui::CollapsingHeader("Track environment")) {
                 for (auto field : kClassicColours)
                     g.changed |= ImGui::ColorEdit3(field.key, (g.*field.member).data());
@@ -708,6 +717,28 @@ ImDrawData* DebugOverlay::frame(float width, float height, float delta, float dp
                 g.changed |= ImGui::SliderInt("AO quality", &g.ao_quality, 0, 4);
             }
             if (ImGui::Button("Save track profile")) g.save = true;
+            if (!g.status.empty()) ImGui::TextUnformatted(g.status.c_str());
+        }
+        ImGui::End();
+    }
+    if (graphics && !graphics->track.empty()) {
+        auto& g = *graphics;
+        ImGui::SetNextWindowCollapsed(true, ImGuiCond_FirstUseEver);
+        ImGui::SetNextWindowSize(ImVec2(350 * scale_, 440 * scale_), ImGuiCond_FirstUseEver);
+        if (ImGui::Begin("Enhanced VFX")) {
+            ImGui::TextUnformatted(g.track.c_str());
+            g.changed |= ImGui::Checkbox("GPU timing", &g.show_vfx_timing);
+            if (g.show_vfx_timing && g.visibility_gpu_ms >= 0)
+                ImGui::Text("Light visibility  %.3f GPU ms", g.visibility_gpu_ms);
+            for (auto field : kVfxSwitches)
+                g.changed |= ImGui::Checkbox(field.label, &(g.*field.member));
+            g.changed |= ImGui::Checkbox("Atmospheric scattering", &g.atmosphere);
+            g.changed |= ImGui::Checkbox("Bloom", &g.bloom);
+            for (auto field : kVfxParameters)
+                g.changed |= ImGui::SliderFloat(field.key, &(g.*field.member), field.low, field.high, "%.3f");
+            if (ImGui::Button("Save track profile")) g.save = true;
+            ImGui::SameLine();
+            if (ImGui::Button("Reload profile")) g.reload = true;
             if (!g.status.empty()) ImGui::TextUnformatted(g.status.c_str());
         }
         ImGui::End();

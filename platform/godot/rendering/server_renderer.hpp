@@ -17,6 +17,7 @@
 #include <godot_cpp/classes/directional_light3d.hpp>
 #include <godot_cpp/classes/environment.hpp>
 #include <godot_cpp/classes/omni_light3d.hpp>
+#include <godot_cpp/classes/spot_light3d.hpp>
 #include <godot_cpp/classes/shader_material.hpp>
 #include <godot_cpp/classes/shader.hpp>
 #include <godot_cpp/classes/sky.hpp>
@@ -30,12 +31,15 @@
 #include <unordered_set>
 
 namespace roadwars {
+class RaceRoute;
+class TrackCollision;
 class ServerRenderer final : public Renderer {
   public:
     explicit ServerRenderer(godot::Node& host, bool original_coordinates = false);
     ~ServerRenderer() override;
     Result apply_graphics_quality(const GraphicsSettings& settings);
     void select_race_pipeline(std::string_view track);
+    void set_ground_course(const RaceRoute&, const TrackCollision&);
     ClassicGraphics& classic_controls() { return classic_; }
     void sync_classic_controls();
     int car_detail() const override { return graphics_settings_.car_detail; }
@@ -71,6 +75,11 @@ class ServerRenderer final : public Renderer {
     MaterialHandle create_material(TextureHandle texture, std::array<float, 4> color,
                                    bool transparent) override;
     MaterialHandle create_material(TextureHandle, const MaterialSettings&) override;
+    bool uses_particle_volumes() const override { return classic_active() && classic_.vfx && classic_.view == 0; }
+    bool wants_effect_lights() const override;
+    void set_effect_lights(std::span<const EffectLight>) override;
+    void prepare_garage_lighting(std::span<const InstanceHandle>, Vec3, int, std::string_view) override;
+    void show_garage_lighting(InstanceHandle, bool) override;
     void configure_scene(const SceneSettings&) override;
     void create_fog_fixture(float aspect);
     void create_billboard_fixture();
@@ -101,6 +110,7 @@ class ServerRenderer final : public Renderer {
     void destroy_particles(ParticleSystemHandle) override;
 
     godot::Dictionary presentation_snapshot();
+    void sync_preview_camera_lights();
     const godot::Transform3D& presented_camera_transform() const { return camera_pose_.presented; }
     static bool test_interpolation_history();
     static bool test_graphics_quality();
@@ -125,24 +135,78 @@ class ServerRenderer final : public Renderer {
     std::unordered_map<std::uint64_t, MaterialSettings> surface_settings_;
     std::unordered_map<std::string, godot::Ref<godot::Shader>> race_shader_cache_;
     godot::Ref<godot::Shader> compiled_surface_shader(const std::string& source);
+    void bind_vehicle_finish(const godot::Ref<godot::ShaderMaterial>&, const MaterialSettings&);
     void refresh_surface_shaders();
+    void update_particle_materials();
+    godot::PackedVector4Array particle_fire_;
+    bool vfx_active() const;
+    godot::Ref<godot::ArrayMesh> particle_volume_box_;
+    godot::Ref<godot::ImageTexture> ridge_texture_, weather_noise_;
+    godot::Ref<godot::ImageTexture> cover_texture_;
+    godot::Ref<godot::Texture2D> ground_layers_, vehicle_finishes_;
+    godot::Ref<godot::Image> tire_contact_image_;
+    godot::Ref<godot::ImageTexture> tire_contact_texture_;
+    std::unordered_set<uint64_t> ground_wheels_;
+    void update_ground_contacts(const godot::Vector3& eye);
+    godot::Vector4 ground_grime_patch_;
+    enum class GroundKind { none, pavement, grit, sand, snow, ice, stone, metal, verge, curb };
+    std::unordered_map<std::string, GroundKind> ground_materials_;
+    godot::Vector4 ground_path_shape_;
+    godot::Vector3 ground_wear_tint_, ground_edge_tint_;
+    struct GroundGate { godot::Vector3 line; godot::Vector2 left, right; };
+    struct GroundSegment { GroundGate a, b; };
+    std::vector<GroundSegment> ground_segments_;
+    godot::Ref<godot::ImageTexture> ground_cells_, ground_lines_;
+    godot::Vector4 ground_bounds_;
+    void bake_ground_course();
+    godot::Vector4 cover_bounds_;
+    struct SkyVertex { godot::Vector3 position; godot::Vector2 uv; };
+    std::vector<SkyVertex> sky_triangles_;
+    godot::PackedByteArray ridge_samples_;
+    float sun_aperture() const;
+    bool cover_prepared_{};
+    void prepare_track_cover();
+    void set_track_shadow_casting(InstanceHandle, bool enhanced);
+    void bind_track_cover(const godot::Ref<godot::ShaderMaterial>&) const;
+    struct InteriorBake {
+        struct Lamp { godot::Vector3 point, colour, direction; float range{}, energy{}; };
+        std::vector<Lamp> lamps;
+        godot::Ref<godot::ImageTexture> grid, probes, reflection;
+        godot::Vector4 bounds;
+        godot::Vector3 focus;
+        std::string label;
+        int variant{-1};
+    };
+    std::map<uint64_t, InteriorBake> interiors_;
+    InteriorBake* active_interior_{};
+    godot::Node3D* interior_rig_{};
+    std::vector<godot::SpotLight3D*> interior_lamps_;
+    godot::Ref<godot::Image> lamp_state_;
+    godot::Ref<godot::ImageTexture> lamp_state_texture_;
+    std::vector<int> active_lamps_;
+    std::unordered_map<uint64_t, uint64_t> material_diffuse_;
+    std::unordered_map<uint64_t,uint64_t> interior_mesh_keys_, interior_texture_keys_;
+    static uint64_t interior_hash(uint64_t, const void*, size_t);
+    bool restore_interior(InteriorBake&, const godot::String&);
+    void bake_interior(InteriorBake&, std::span<const InstanceHandle>);
+    void activate_interior(InteriorBake*);
+    void bind_interior(const godot::Ref<godot::ShaderMaterial>&) const;
+    void position_interior_lamps(const godot::Vector3&);
     std::string surface_shader(const MaterialSettings&, bool enhanced) const;
     bool classic_active() const { return !enhanced_track_.empty() && classic_.enhanced && classic_.view != 1; }
     void load_classic_profile();
     void save_classic_profile();
     void update_classic_environment();
     void update_classic_sky();
+    void configure_clouds(const godot::Ref<godot::ShaderMaterial>&) const;
+    void configure_cloud_shadow(const godot::Ref<godot::ShaderMaterial>&) const;
     void reset_classic_environment();
     godot::MeshInstance3D* shaft_overlay_{};
     void create_sun_shafts();
-    void create_local_lights();
+    godot::Node3D* weather_lights_{};
     bool configure_atmosphere_{};
     EnhancedQuality race_quality_;
     void configure_enhanced_lighting(float far_distance, bool initialize);
-    void update_local_lights(const godot::Vector3& eye);
-    std::vector<godot::OmniLight3D*> local_lights_;
-    std::unordered_map<std::uint64_t, godot::Vector3> flare_offsets_;
-    std::vector<std::pair<std::uint64_t, godot::Vector3>> light_positions_;
     std::unordered_map<std::uint64_t, godot::Ref<godot::ImageTexture>> world_textures_;
     std::unordered_map<std::uint64_t, godot::Ref<godot::Image>> texture_sources_;
     std::unordered_map<std::uint64_t, std::string> material_shader_sources_;
@@ -168,6 +232,7 @@ class ServerRenderer final : public Renderer {
     CanvasDrawList* hud_control_{};
     godot::Ref<godot::Sky> sky_;
     godot::Ref<godot::ShaderMaterial> sky_material_;
+    godot::Ref<godot::Shader> still_sky_shader_, cloud_sky_shader_;
     bool original_coordinates_{};
     // User-authorized installed-resource compatibility, not an original filename fallback.
     ChromeMappingOptions chrome_options_{true, "Textures/16cr1.bmp"};
@@ -195,14 +260,18 @@ class ServerRenderer final : public Renderer {
         godot::RID particles;
         godot::Ref<godot::ShaderMaterial> process_material, draw_material;
         std::uint32_t capacity{};
+        godot::Ref<godot::Shader> original_draw, enhanced_draw;
+        godot::Ref<godot::ImageTexture> atlas;
+        bool lower_atlas{};
         bool reserved{};
         bool has_active_particles{true}; // Force the initial empty uniform upload.
         std::array<ParticleUploadBuffers, 2> uploads;
         unsigned next_upload{};
     };
+    void configure_particle_material(ParticleResources&);
     std::unordered_map<std::uint64_t, ParticleResources> particle_systems_;
     std::unordered_map<std::uint32_t, godot::Ref<godot::Shader>> particle_process_shaders_;
-    std::map<std::pair<std::uint32_t, bool>, godot::Ref<godot::Shader>> particle_draw_shaders_;
+    std::map<std::tuple<std::uint32_t, bool, bool>, godot::Ref<godot::Shader>> particle_draw_shaders_;
     ParticleSystemHandle allocate_particles(std::uint32_t, MaterialHandle, bool, bool);
     bool particles_visible_{true}, particles_paused_{};
     std::map<std::tuple<std::uint32_t, std::uint64_t, bool, bool>, std::vector<ParticleSystemHandle>>

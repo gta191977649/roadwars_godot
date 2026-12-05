@@ -134,6 +134,7 @@ class GameHost : public godot::Node, public LoopHooks {
     void present_test_frame();
     void cycle_camera_view();
     void set_camera_view_for_test(int view);
+    void sync_preview_camera_lights();
     godot::Dictionary get_presentation_state() const;
     bool test_interpolation_history() const;
     bool test_graphics_quality() const;

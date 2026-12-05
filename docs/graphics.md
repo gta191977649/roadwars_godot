@@ -43,7 +43,7 @@ supplies the panorama; an altitude-dependent extinction term and forward solar l
 add atmospheric perspective in linear light. Its radiance cubemap mixes in a
 hemispherical sky/ground baseline. Forward+ supplies HDR, PCF-filtered directional
 shadow cascades, SSAO and shadowed volumetric scattering. Compatibility uses native
-depth-tested geometry and lamp haze, with reduced screen-space diagnostics.
+depth-tested geometry and analytic height fog, with reduced screen-space diagnostics.
 
 Start a race with `--debug`, press F8 for the pointer, and expand **Enhanced Graphics**.
 The rendering checkbox and Original view switch the current race in place. Direct
@@ -52,6 +52,60 @@ debug buffers. Use the track sliders and colour pickers for live edits, then
 **Save track profile** to store the current track in `user://enhanced_environments.cfg`.
 Debug view selection is transient. The regular Graphics page still saves the
 player's preferred pipeline through its Escape confirmation.
+
+### Enhanced VFX
+
+Enhanced uses the simulation's original emission events, positions, lifetimes and colours.
+Each smoke volume widens over its lifetime, rises into the local airflow and loses optical density.
+Dust keeps the original contact colour and spreads closer to the ground. Soot rises higher.
+Forward+ samples the original weapon atlas for coloured energy, sparks and impact shells.
+Fire has a tapered, turbulent core, and nitrous uses a blue exhaust lobe oriented along its emitted velocity.
+Headlamps and transient combat lights illuminate the particles. Asphalt,
+aggregate and the Frozen Valley ice road use separate roughness responses across compacted and loose ground. On Forward+, Frozen Valley has deeper blue-grey mist in the valley floor and Dark Forest
+has shallow, patchy mist in its low ground. The remaining ten tracks use distance haze alone.
+The track profile controls bank depth in metres, base elevation and density. The global
+volume density is zero. Headlights and authored tunnel fixtures illuminate the same air and tire smoke,
+so lining up cars cannot add more fog. The tunnel cover mask suppresses outdoor mist. Performance shortens the
+particle range and defaults to static skies. Balanced and Cinematic enable moving cloud
+sheets, with two or four projected headlights respectively. These lights use the positions
+of the indexed islands in each original headlamp mesh. Their projection and radial
+coronas have independent switches. Track flare meshes render their original materials. Static track illumination follows the lamps painted into the installed artwork.
+
+A 128-texel GPU history stores one visibility value per active corona and one for the
+sun. It samples resolved opaque depth after the opaque pass. The transparent pass
+consumes the history directly. Half-resolution clouds integrate a three-dimensional density field through a finite layer.
+Balanced takes six samples and Cinematic takes twelve. An authored horizon in each
+panorama's original UV space masks clouds, solar disk and glare behind the painted
+scenery. The sky-aperture debug switch displays this mask. Cloud shadows use a
+cheaper projection of the same moving weather field.
+
+At race load, opaque static track triangles supply a height interval and distance
+to open sky for each covered map cell. Materials evaluate that interval at the
+shaded point. Overhead decks block directional diffuse and specular light and
+replace sky radiance with an interior fill. At portals the influence tapers over
+seven world units. Local lamps still illuminate sheltered surfaces. Nearby headlamps
+use shadowed spots that illuminate surfaces and any mist present.
+Weapon flashes, impact pools, rear blasts and flame streams supply short-range lights.
+Balanced keeps four combat lights and Cinematic eight. Weather is visual
+only. The original painted panorama supplies the background.
+
+Expand **Enhanced VFX** in the race debug overlay for live comparison, effect controls
+and per-track save/reload. The **GPU timing** checkbox displays the visibility compute
+pass. Other effects share the engine's sky, opaque and transparency passes. Pass the
+Godot argument `--gpu-profile` before `--` to print the engine's pass timings.
+
+The real-track fixture `atmosphere_route_test.gd` takes the capture directory as
+its last user argument. It renders both presets from a fixed simulation seed, saves
+four driving frames per preset and reports median and P95 viewport GPU time.
+Pass `--detail` before the directory for the Mountain Run ridge mask and pan,
+Jackknife tunnel column and portal sequence, or Venom Beach sun and live weapon flash.
+
+The native fixture `enhanced_vfx_test.gd` takes `--race --race-track=<track>
+--game-dir=<assets> --vfx-profile --capture-output=<directory>` after the Godot
+argument separator. It captures each phase at a fixed camera, records viewport GPU
+timings and verifies occluded corona visibility with a depth blocker. The `--volume-only`
+variant checks depth-clipped smoke, local scattering, fire and the moving road highlight
+in both Forward+ and Compatibility.
 
 Run `python scripts/audit_track_atmosphere.py` after packaging Release to capture
 three styles and a close roadside view on each track. The audit measures Balanced
@@ -107,6 +161,81 @@ It reports the viewport GPU median and the reciprocal of the mean of the slowest
 The optional output prefix writes matching moving-camera frames for Original
 and Enhanced Balanced. The camera transforms from Original are replayed for the
 Enhanced captures.
+
+## Enhanced tunnel and Garage lighting
+
+Enhanced builds its interior lighting from the player's installed track and room meshes. Track
+fixtures follow the UV locations of lamps painted into the original wall and ceiling textures.
+Each source has a local visibility field and a single diffuse
+bounce sampled from the static geometry and its texture colours. Nearby spotlights supply
+moving shadows and material highlights. The direct component fades between the spotlight
+and the baked field when the camera moves. The roof mask attenuates outdoor sun and skylight
+independently of these fixtures.
+
+Each character's Garage is baked around its vehicle stand. The six stores use their own room
+geometry, display anchor, fixture positions and key/fill/rim setup. The paint booth uses a
+near-neutral key. Tires use a lower, raking key to bring out the tread. The rotating vehicle,
+store products and moving doors receive light at their current positions and are excluded
+from the static reflection capture. A room owns its lighting during display, including when
+stores have been preloaded. Balanced uses up to two live Garage spots and six tunnel spots.
+Cinematic allows four and ten respectively and enables Garage screen-space ambient occlusion
+on Forward+.
+
+Tunnel spots begin blending into the baked field over 14 world units at the selection boundary.
+Their selection radius is 84 units on Balanced and 116 on Cinematic. Each lamp retains its own
+local throw, including when several fixtures are visible around a bend.
+
+### Ground surfaces
+
+Each stock track lists its receiving texture names and its own pigment, wheel width,
+shoulder width, wear balance and roughness limits in `track_environments.cfg`.
+The renderer follows the original forward lap file's optimal line and branch gates.
+It samples collision height at each gate. A world-space grid selects nearby line segments
+so the shader can evaluate tire and shoulder distances in metres, including on bends.
+Reverse races share the same surface wear. Dark Forest's curved tunnel uses its original
+cross-road UV strip and a placed deposit at the inside curb.
+
+RWA Speedway has a broad rubber line. City Assault uses a quieter street treatment
+across asphalt, alleys and cobbles. Mountain Run has dusty margins, Jackknife has warm
+compacted pavement, and Venom Beach carries pale sand onto its circuit shoulders.
+Coliseum separates arena grit from tunnel metal. Badlands has broad oxide-colored wear,
+Mystic Canyon has softer sand tracks, and Sidewinder has tighter worn paths on granular
+roads. Underground distinguishes dark station flooring from street asphalt.
+Frozen Valley has cool compressed snow, rough powder and a smoother ice bridge.
+
+The original mesh normals and base UVs supply the lighting and diffuse texture. A separate
+mipmapped albedo mask adds grain, tonal variation and broken wear. Surface roughness controls
+the spread of highlights. The nearest eight visible tire patches darken ground at their
+contact height. Enhanced Graphics > Ground surfaces exposes grain intensity and tiling,
+macro intensity, wear, roughness endpoints and contact darkening for the selected track.
+
+Use `ground_course_test.gd` with Forward+, `--fixed-fps 60 --resolution 960x540`,
+a fixed race seed and opponent count, and an absolute output directory as the last argument.
+It captures the race grid, a fixed surface camera on each track, and a separate snowbank view
+on Frozen Valley. `--ground-baseline` also accepts an earlier binary. On RWA Speedway,
+`--ground-motion` checks sixteen forward camera positions against an unshadowed reference
+in a sunlit road region to detect moving self-shadow patterns.
+
+The first visit computes the local bake. Later visits read it from the versioned
+`user://interior_lighting/` cache. Changes to the source geometry, texture contents,
+room placement or bake version select a new cache entry. The original game data is read-only.
+
+The rendered regression fixture accepts an absolute output directory as its final argument.
+Add `--range` to check the spotlight handoff. Combine `--ground` and `--vehicle-pass` for a fixed-camera ground-layer comparison and a tire-contact check.
+Add `--clip` for a tunnel camera pass or rotating Garage preview, `--vehicle-pass` for a shot
+following the player model beneath the Dark Forest lights, `--timing` for warmed GPU
+frame timings, or `--characters` to visit the twelve character stands. The Garage UI smoke
+fixture accepts `--enhanced` to exercise purchases, paint changes and re-entry in this style.
+
+## Enhanced vehicle finishes
+
+The twelve chassis layouts use an independent linear coverage atlas, `vehicle_finishes.png`.
+Each 256-pixel tile follows the top-down body artwork. Red selects glass, green lamp lenses,
+blue grilles and trim, and black enamel. All six liveries and mutable damage skins for a
+chassis use the same tile. Lamp activation and transparency still come from the original
+vehicle presentation. Rim faces, sidewalls and the two tread strips are shaded separately
+on the stock wheel atlas. The tread slope follows the spinning UVs and fades at subpixel
+scale. Slicks use their original smooth contact surface.
 
 ## Original frontend presentation (2026-10-24)
 

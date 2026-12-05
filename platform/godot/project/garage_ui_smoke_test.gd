@@ -31,6 +31,10 @@ func capture(name: String) -> void:
           " notice=", state.get("garage_notice", false))
     if DisplayServer.get_name() == "headless":
         return
+    if "--enhanced" in OS.get_cmdline_user_args():
+        var rigs = host.find_children("InteriorLighting", "Node3D", true, false)
+        if not require(rigs.size() == 1, "Expected one active lighting rig on " + name):
+            return
     for size in [Vector2i(640, 480), Vector2i(960, 540)]:
         root.size = size
         if not require(host.frontend_test_step(0.0, ""), "Garage resize redraw failed"):
@@ -72,6 +76,9 @@ func run_test() -> void:
     host = ClassDB.instantiate("GameHost")
     root.add_child(host)
     host.set_process(false)
+    if "--enhanced" in OS.get_cmdline_user_args():
+        if not require(host.graphics_test_apply({"pipeline": 1, "preset": 1}, false), "Enhanced settings failed"):
+            return
     var initial_rids = host.get_live_rids()
     for page in range(6):
         if host.get_frontend_screen() == "main_menu":

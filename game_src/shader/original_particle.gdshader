@@ -14,7 +14,7 @@ uniform vec2 atlas_v = vec2(.218, .609);
 void vertex() {
     vec2 local_vertex = VERTEX.xy * INSTANCE_CUSTOM.x;
 #ifdef RW_CUSTOM_GEOMETRY
-    if (INSTANCE_CUSTOM.w > 0.5) {
+    if (mod(INSTANCE_CUSTOM.w, 2.0) > 0.5) {
         int slot = int(INSTANCE_CUSTOM.z);
         vec4 ab = slot_triangle_ab[slot];
         vec2 c = slot_triangle_c[slot].xy;
@@ -40,7 +40,8 @@ void vertex() {
 }
 
 void fragment() {
-    vec4 color = texture(original_texture, UV) * COLOR;
+    vec4 texel = texture(original_texture, UV);
+    vec4 color = texel * COLOR;
     if (color.a <= 0.0) discard;
     ALBEDO = color.rgb;
     ALPHA = color.a;

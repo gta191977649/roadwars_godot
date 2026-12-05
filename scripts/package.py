@@ -98,7 +98,9 @@ def main(argv=None):
         stage.mkdir(parents=True, exist_ok=True)
         # Allowlist rather than excluding an evolving collection of smoke scenes.
         source = ROOT / 'platform/godot/project'
-        for name in ['project.godot', 'bootstrap.tscn', 'roadwars.gdextension', 'graphics_backend_probe.gd']:
+        for name in ['project.godot', 'bootstrap.tscn', 'roadwars.gdextension', 'graphics_backend_probe.gd',
+                     'weather_lights.gd', 'light_visibility.gd', 'corona.gdshader', 'ground_layers.png', 'ground_layers.png.import',
+                     'vehicle_finishes.png', 'vehicle_finishes.png.import']:
             shutil.copy2(source / name, stage / name)
         (stage / 'bin').mkdir(exist_ok=True)
         shutil.copy2(extension, stage / 'bin' / library)
