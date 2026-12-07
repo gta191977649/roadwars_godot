@@ -5,36 +5,18 @@
 #include <cmath>
 #include <limits>
 namespace roadwars {
-Result select_vehicle_tire_lod(Vec3 object, Vec3 camera, int detail, std::size_t levels,
-                               std::size_t& selected) {
-    if (select_vehicle_body_lod(object, camera, detail, levels, selected) != Result::ok)
-        return Result::invalid_argument;
-    const std::array<float, 5> thresholds = detail == 2
-        ? std::array<float, 5>{0, 15, 20, 30, 40}
-        : std::array<float, 5>{0, 0, 15, 20, 30};
-    const auto x = object.x - camera.x, z = object.z - camera.z;
-    const auto distance_squared = z * z + x * x;
-    selected = 0;
-    for (std::size_t i = 1; i < levels; ++i)
-        if (thresholds[i] * thresholds[i] <= distance_squared)
-            selected = i;
-    return Result::ok;
-}
-Result select_vehicle_body_lod(Vec3 object, Vec3 camera, int detail, std::size_t levels,
-                               std::size_t& selected) {
-    if (detail < 0 || detail > 2 || levels < 1 || levels > 5 ||
-        !std::isfinite(object.x) || !std::isfinite(object.z) ||
-        !std::isfinite(camera.x) || !std::isfinite(camera.z))
-        return Result::invalid_argument;
-    const auto x = object.x - camera.x, z = object.z - camera.z;
-    const auto distance_squared = z * z + x * x;
-    selected = 0;
-    for (std::size_t i = 1; i < levels; ++i) {
-        const auto threshold = std::max(0.f, static_cast<float>(static_cast<int>(i) - (2 - detail)) * 40.f);
-        if (threshold * threshold <= distance_squared)
-            selected = i;
+Vec3 deformed_damage_position(Vec3 position, std::span<const VehicleDeformation> records) {
+    constexpr float radius = .32499998807907104f;
+    for (const auto& record : records) {
+        const auto center = record.local_point;
+        if (center.x - radius < position.x && position.x < center.x + radius &&
+            center.z - radius < position.z && position.z < center.z + radius) {
+            position.x += record.displacement.x;
+            position.y += record.displacement.y;
+            position.z += record.displacement.z;
+        }
     }
-    return Result::ok;
+    return position;
 }
 namespace {
 bool finite(Vec3 p) { return std::isfinite(p.x) && std::isfinite(p.y) && std::isfinite(p.z); }
@@ -191,11 +173,6 @@ Result VehicleDamageVisuals::configure(std::array<MeshObject, 4> lods, Bitmap pa
                     return Result::invalid_argument;
         }
     body_ = std::move(lods);
-    for (std::size_t i = 0; i < body_.size(); ++i) {
-        original_positions_[i].clear();
-        for (const auto& part : body_[i].parts)
-            original_positions_[i].push_back(part.positions);
-    }
     terminal_body_.reset();
     original_paint_ = paint;
     paint_ = std::make_shared<PaintState>(PaintState{std::move(paint), 0, transparency});
@@ -389,9 +366,6 @@ void VehicleDamageVisuals::apply_pixel_pair(std::uint32_t side, std::int32_t typ
     pixel_pairs_.push_back(pair);
 }
 void VehicleDamageVisuals::rebuild_deformations() {
-    for (std::size_t i = 0; i < body_.size(); ++i)
-        for (std::size_t p = 0; p < body_[i].parts.size(); ++p)
-            body_[i].parts[p].positions = original_positions_[i][p];
     const auto records = std::move(deformations_);
     deformations_.clear();
     for (const auto& record : records)
@@ -501,7 +475,7 @@ Result VehicleDamageVisuals::repair(VehicleRepairRegion region, float fraction, 
             deformations_.erase(deformations_.begin() + static_cast<std::ptrdiff_t>(i));
         else
             ++i;
-        // Restore original vertices and replay every remaining record after each
+        // Rebuild the logical deformation sequence after each
         // matching repair, retaining record order and the original strict radius.
         rebuild_deformations();
     }
@@ -539,15 +513,6 @@ void VehicleDamageVisuals::mark(std::optional<std::uint32_t> side, Vec2 uv,
 void VehicleDamageVisuals::deform(Vec3 point, Vec3 displacement) {
     if (deformations_.size() >= 4)
         return;
-    for (auto& mesh : body_)
-        for (auto& part : mesh.parts)
-            for (auto& vertex : part.positions)
-                if (near(vertex, point)) {
-                    vertex.x += displacement.x;
-                    vertex.y += displacement.y;
-                    vertex.z += displacement.z;
-                }
-    // Original copies changed vertices to buffers; it does not recompute normals.
     deformations_.push_back({point, displacement});
     if (replay_deformation_) replay_deformation_(deformations_.back());
     ++revision_;
@@ -589,7 +554,7 @@ Result VehicleDamageVisuals::collision(const VehicleDamageVisualContact& contact
     std::optional<std::uint32_t> side;
     for (const auto& part : body_[0].parts)
         for (std::size_t i = 0; i < part.positions.size(); ++i) {
-            const auto p = part.positions[i];
+            const auto p = deformed_damage_position(part.positions[i], deformations_);
             if (!near(p, local))
                 continue;
             if (-contact.width < p.x && p.x < contact.width && contact.length * .33f < p.z &&

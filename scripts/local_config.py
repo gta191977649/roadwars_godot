@@ -35,3 +35,22 @@ def resolve_car(name, root=ROOT):
     if len(matches) != 1:
         raise ValueError('Unknown or ambiguous car: ' + name + '. Available: ' + ', '.join(cars))
     return matches[0]
+
+
+def runtime_executable(root=ROOT):
+    """Use the validated patched host for runtime checks; keep the editor for export."""
+    import hashlib
+    from godot_engine_patch import patch_digest
+    lock = json.loads((root / 'scripts/dependencies.lock.json').read_text())
+    directory = root / 'build/tools/export_templates-size' / (lock['godot_version'] + '.stable')
+    metadata_path = directory / 'roadwars_template.json'
+    binary = directory / 'windows_release_x86_64.exe'
+    if metadata_path.is_file() and binary.is_file():
+        metadata = json.loads(metadata_path.read_text())
+        if (metadata.get('engine_commit') == lock['godot_engine_commit'] and
+                metadata.get('engine_patch_sha256') == patch_digest() and
+                metadata.get('profile_sha256') == hashlib.sha256(
+                    (root / 'platform/godot/template_size.py').read_bytes()).hexdigest() and
+                metadata.get('template_sha256') == hashlib.sha256(binary.read_bytes()).hexdigest()):
+            return binary
+    return Path(load_config(root)['godot_executable'])

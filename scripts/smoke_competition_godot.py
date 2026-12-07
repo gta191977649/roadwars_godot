@@ -4,7 +4,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
-from local_config import ROOT, load_config, game_directory, resolve_track, resolve_car
+from local_config import runtime_executable, ROOT, load_config, game_directory, resolve_track, resolve_car
 
 
 def main():
@@ -20,7 +20,7 @@ def main():
     args = parser.parse_args()
     if args.seed is not None and not 0 <= args.seed <= 0xffffffff:
         raise ValueError('Diagnostic race seed must fit an unsigned 32-bit integer')
-    executable = Path(load_config()['godot_executable'])
+    executable = runtime_executable()
     if os.name == 'nt':
         console = executable.with_name(executable.stem + '_console.exe')
         if console.is_file():
@@ -28,7 +28,7 @@ def main():
     capture_dir = ROOT / 'build/competition_captures'
     capture_dir.mkdir(parents=True, exist_ok=True)
     script = 'competition_no_debug_test.gd' if args.without_debug else 'competition_smoke_test.gd'
-    command = [str(executable), '--path', str(ROOT / 'platform/godot/project'),
+    command = [str(executable), '--audio-driver', 'Dummy', '--path', str(ROOT / 'platform/godot/project'),
                '--script', 'res://' + script]
     if args.driver:
         command += ['--rendering-driver', args.driver, '--rendering-method',

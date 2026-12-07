@@ -1,4 +1,4 @@
-# RoadWars — C++ / Godot reconstruction
+# RoadWars â€” C++ / Godot reconstruction
 
 An independent reconstruction of RoadWars, with portable C++20 game logic and
 Godot rendering, input and audio through GDExtension.
@@ -38,9 +38,10 @@ Run with `--diagnostic` for a simple rendering test without original assets.
 ## Scene presentation and frame pacing
 
 GameHost creates the Presentation subtree at runtime. The portable EntityStateBridge
-publishes model and camera poses. Its Godot adapter creates named model hierarchies,
+publishes validated entity state, lifetime changes and camera poses. The independent Godot scene owner creates named model hierarchies,
 mesh and particle nodes, the camera, lights, environment, canvas controls and audio voices.
-Meshes and textures are shared Godot resources. Each simulation step keeps its own audio
+Meshes and textures are shared Godot resources. UI images are persistent native TextureRect/AtlasTexture controls. Debug tools use ImGui windows and a dedicated platform-only canvas adapter; they create no Godot GUI controls. Rendering geometry, video decoding and visibility policy live under
+`platform/godot`; the portable core has no rendering interface. Each simulation step keeps its own audio
 events when multiple steps occur between display frames.
 
 Capture a live race and plot the render-completion intervals with Python and Matplotlib:
@@ -52,7 +53,7 @@ python scripts/plot_frame_pacing.py build/frame_profile_race60.json --warmup 10 
 
 The chart includes every measured interval. The summary excludes the specified warmup
 and reports initialization time separately. The capture uses the project's staged extension.
-The ImGui panel records one wall-clock sample per engine frame on both live and manually
+The ImGui render profile records one wall-clock sample per engine frame on both live and manually
 stepped presentation paths.
 
 ## Build and test the portable core
@@ -93,6 +94,11 @@ use the standalone release Godot host; Debug/Release selects the native C++ buil
 Matching Godot export templates must be installed or available under
 `build/tools/export_templates/<version>.stable`.
 
+Debug and Release retain separate Ninja and Godot import caches. On Windows,
+repeating a build also skips export when the package inputs and both output
+files still match the previous successful export. Use `--clean` to explicitly
+recompile native targets.
+
 Tests, probes, static libraries and intermediate files stay under `build/`.
 `core` explicitly builds the portable development/test targets. `--debug` enables
 runtime diagnostics independently of the build configuration.
@@ -106,3 +112,13 @@ automatically while retaining the two-file package. See
 locked engine revision/profile/binary hash has changed. Use
 `.\build.ps1 --release --rebuild-template` to rerun the template builder.
 Normal builds do not run tests.
+
+Native UI batching and stationary scene synchronization can be checked silently with
+`python scripts/test_ui_efficiency.py` (or `--driver opengl3`). Rendering workload capture
+accepts `--pipeline original|enhanced` and optional `--fixed-render-clock` for reproducible
+shader TIME comparisons. Measured results and limits are recorded in docs/agent/frame_pacing.md.
+
+For static photography, open the console with F8 and enter `/trackview`.
+The ImGui workspace provides free flight, wheel-controlled FOV, multi-vehicle placement,
+equipment/damage editing, saved layouts and matched Original / Enhanced comparisons.
+See [Trackviewer controls and capture](docs/trackviewer.md).

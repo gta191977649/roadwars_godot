@@ -17,7 +17,7 @@ def main():
     if os.name == 'nt' and console.is_file():
         engine = console
     script = 'spatial_audio_smoke_test' if args.spatial else 'sound_options_smoke_test'
-    command = [str(engine), '--path', str(ROOT / 'platform/godot/project'),
+    command = [str(engine), '--audio-driver', 'Dummy', '--path', str(ROOT / 'platform/godot/project'),
                '--script', 'res://' + script + '.gd']
     if args.headless:
         command.append('--headless')

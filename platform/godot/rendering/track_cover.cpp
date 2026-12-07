@@ -1,20 +1,21 @@
-#include "platform/godot/rendering/server_renderer.hpp"
+#include "platform/godot/rendering/godot_scene_presentation.hpp"
 #include <godot_cpp/classes/display_server.hpp>
+#include <godot_cpp/classes/resource_loader.hpp>
 #include <algorithm>
 #include <cmath>
 #include <limits>
 #include <vector>
 
 namespace roadwars {
-void ServerRenderer::prepare_track_cover() {
+void GodotScenePresentation::prepare_track_cover() {
     using namespace godot;
     cover_prepared_ = true;
     if (DisplayServer::get_singleton()->get_name() == "headless") return;
-    struct Triangle { Vector3 a, b, c; };
+    struct Triangle { Vector3 a, b, c; bool road; };
     std::vector<Triangle> triangles;
     Vector2 lo(1e20f, 1e20f), hi(-1e20f, -1e20f);
     for (auto id : static_instances_) {
-        const auto part = mesh_materials_.find(bridge_.model({id}).mesh.value);
+        const auto part = mesh_materials_.find(entity_states_.model({id}).mesh.value);
         if (part == mesh_materials_.end()) continue;
         const auto& settings = surface_settings_.at(part->second);
         if (!settings.texture_name.starts_with("Tracks/") || settings.billboard_y ||
@@ -24,9 +25,12 @@ void ServerRenderer::prepare_track_cover() {
         const PackedVector3Array vertices = arrays[Mesh::ARRAY_VERTEX];
         const PackedInt32Array indices = arrays[Mesh::ARRAY_INDEX];
         const auto pose = node->get_global_transform();
+        const auto path = String::utf8(settings.texture_name.c_str()).to_lower();
+        const bool road = path == "tracks/jackknife/world/roadtun.bmp" ||
+                          path == "tracks/jackknife/world/xtunstrp.bmp";
         for (int i = 0; i + 2 < indices.size(); i += 3) {
             Triangle t{pose.xform(vertices[indices[i]]), pose.xform(vertices[indices[i+1]]),
-                       pose.xform(vertices[indices[i+2]])};
+                       pose.xform(vertices[indices[i+2]]), road};
             const auto normal = (t.b-t.a).cross(t.c-t.a);
             if (std::abs(normal.y) < .35f * normal.length() || std::abs(normal.y) < .001f) continue;
             triangles.push_back(t);
@@ -49,6 +53,9 @@ void ServerRenderer::prepare_track_cover() {
     const int width = static_cast<int>(std::ceil((hi.x-lo.x)/cell))+2;
     const int height = static_cast<int>(std::ceil((hi.y-lo.y)/cell))+2;
     std::vector<std::vector<float>> layers(width*height);
+    // Reuse the cover texture's unused alpha channel for the actual road deck.
+    // The lowest opaque shell can be several metres below the receiving asphalt.
+    std::vector<float> road_height(width*height, -std::numeric_limits<float>::infinity());
     for (const auto& t : triangles) {
         const auto e = t.b-t.a, f=t.c-t.a;
         const float det=e.x*f.z-e.z*f.x;
@@ -59,7 +66,11 @@ void ServerRenderer::prepare_track_cover() {
         for (int z=z0;z<=z1;++z) for (int x=x0;x<=x1;++x) {
             const float dx=lo.x+(x+.5f)*cell-t.a.x, dz=lo.y+(z+.5f)*cell-t.a.z;
             const float u=(dx*f.z-dz*f.x)/det, v=(e.x*dz-e.z*dx)/det;
-            if (u>=0 && v>=0 && u+v<=1) layers[z*width+x].push_back(t.a.y+e.y*u+f.y*v);
+            if (u>=0 && v>=0 && u+v<=1) {
+                const float height = t.a.y+e.y*u+f.y*v;
+                layers[z*width+x].push_back(height);
+                if (t.road) road_height[z*width+x] = std::max(road_height[z*width+x], height);
+            }
         }
     }
     auto image=Image::create_empty(width,height,false,Image::FORMAT_RGBAF);
@@ -75,7 +86,8 @@ void ServerRenderer::prepare_track_cover() {
             // terrain can all cross the same column. Include stacked interiors.
             auto top = j;
             while (top + 1 < hits.size() && hits[top+1]-hits[top] <= 36.f) ++top;
-            image->set_pixel(i%width,i/width,Color(hits[j-1],hits[top],0,1));
+            const float road = std::isfinite(road_height[i]) ? road_height[i] : hits[j-1];
+            image->set_pixel(i%width,i/width,Color(hits[j-1],hits[top],0,road));
             distance[i]=1000.f;
             covered=true;
             break;
@@ -100,5 +112,11 @@ void ServerRenderer::prepare_track_cover() {
     for (auto& [id,pool] : particle_systems_) bind_track_cover(pool.draw_material);
     for (const auto& [id,mat] : materials_) configure_cloud_shadow(mat);
     for (const auto& [id,entry] : instance_color_materials_) configure_cloud_shadow(entry.material);
+    if (enhanced_track_ == "underground" && !station_skylight_) {
+        station_skylight_ = bridge_.create_node<Node3D>("StationSkylight");
+        station_skylight_->set_script(godot::ResourceLoader::get_singleton()->load(
+            "res://station_skylight.gd"));
+        station_skylight_->call("initialize", camera_, light_, race_quality_.shafts);
+    }
 }
 } // namespace roadwars

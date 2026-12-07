@@ -14,6 +14,7 @@ std::uint32_t color(float life, Vec3 rgb) {
 } // namespace
 void VehicleDamageParticles::reset() {
     particles_ = {};
+    emission_damage_ = {};
     animation_ = {};
     animation_known_ = {};
     base_rgb_ = {};
@@ -66,6 +67,7 @@ Result VehicleDamageParticles::advance(float dt, float damage, Vec3 source, Vec3
             particle.velocity = {velocity.x + static_cast<float>(random.next() % 100) / 100 - .5f,
                                  velocity.y + 4,
                                  velocity.z + static_cast<float>(random.next() % 100) / 100 - .5f};
+            emission_damage_[next_slot_] = intensity;
             particle.remaining_life = intensity;
             auto& rgb = base_rgb_[next_slot_];
             rgb = intensity < .7f ? Vec3{intensity / 2, intensity / 2, .2f} : Vec3{1, 1, 1};

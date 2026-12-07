@@ -23,6 +23,7 @@ int main() {
     assert(pool.fire_material(0) && pool.particles()[0].atlas_frame == 1);
     assert(pool.advance(.25f, 0, {}, {}, random) == Result::ok);
     assert(!pool.fire_material(0));
+    assert(pool.emission_damage(0) == 1.f);
     assert(pool.particles()[0].color_argb == 0xa5525252u);
     pool.reset();
     assert(pool.advance(.1f, 1, {}, {}, random) == Result::ok);

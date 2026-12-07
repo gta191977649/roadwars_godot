@@ -15,7 +15,7 @@ def main():
     suffix = '' if args.visual_only else ('_headless_test' if args.headless else '_test')
     captures = ROOT / 'build' / ('cockpit_' + car.lower().replace(' ', '_') + suffix)
     captures.mkdir(parents=True, exist_ok=True)
-    command = [load_config()['godot_executable'], '--path', str(ROOT / 'platform/godot/project'),
+    command = [load_config()['godot_executable'], '--audio-driver', 'Dummy', '--path', str(ROOT / 'platform/godot/project'),
                '--script', 'res://cockpit_smoke_test.gd']
     if args.headless:
         command.append('--headless')

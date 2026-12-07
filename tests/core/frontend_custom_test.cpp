@@ -1,3 +1,6 @@
+#include "tests/core/ui_layout.hpp"
+#include "platform/godot/presentation/frontend_canvas.hpp"
+#include "platform/godot/presentation/scene_state.hpp"
 #include "game_src/unresolved/frontend_custom.hpp"
 #include "game_src/unresolved/frontend_dialog.hpp"
 #include "game_src/unresolved/frontend_input_names.hpp"
@@ -30,42 +33,7 @@ class Files final : public ResourceReader {
   private:
     std::filesystem::path root_;
 };
-class CanvasRenderer final : public Renderer {
-  public:
-    std::set<std::uint64_t> textures;
-    std::vector<HudQuad> frame;
-    std::uint64_t next{1};
-    MeshHandle upload_mesh(std::span<const Vec3>, std::span<const std::uint32_t>) override {
-        return {};
-    }
-    InstanceHandle create_instance(MeshHandle) override { return {}; }
-    Result update_instance(InstanceHandle, const Transform&) override { return Result::ok; }
-    void destroy_instance(InstanceHandle) override {}
-    void destroy_mesh(MeshHandle) override {}
-    void update_camera(const Transform&, float) override {}
-    TextureHandle upload_texture(std::uint32_t width, std::uint32_t height,
-                                 std::span<const std::byte> data) override {
-        assert(data.size() == static_cast<std::size_t>(width) * height * 4);
-        textures.insert(next);
-        return {next++};
-    }
-    void destroy_texture(TextureHandle handle) override {
-        assert(textures.erase(handle.value) == 1);
-    }
-    Result draw_hud(std::span<const HudQuad> quads) override {
-        for (const auto& quad : quads) {
-            assert(textures.contains(quad.texture.value));
-            for (const auto& p : quad.positions)
-                for (float c : p)
-                    assert(std::isfinite(c));
-            for (const auto& c : quad.colors)
-                for (float v : c)
-                    assert(std::isfinite(v) && v >= 0 && v <= 1);
-        }
-        frame.assign(quads.begin(), quads.end());
-        return Result::ok;
-    }
-};
+using CanvasRenderer = SceneState;
 class ConfigFixture final : public ResourceReader {
   public:
     Result read(std::string_view path, std::vector<std::byte>& output) override {
@@ -121,7 +89,7 @@ int main(int argc, char** argv) {
     assert(resources.open() == Result::ok);
     CanvasRenderer renderer;
     {
-        FrontendCanvas canvas(resources, renderer);
+        GodotFrontendCanvas canvas(resources, renderer);
         const auto loaded = canvas.load(error);
         if (loaded != Result::ok) {
             std::cerr << error << '\n';
@@ -142,15 +110,15 @@ int main(int argc, char** argv) {
             canvas.begin();
             assert(FrontendCustom::draw(canvas, summary, error) == Result::ok);
             bool large{}, small{}, name{}, point{};
-            for (const auto& q : canvas.commands()) {
+            for (const auto& q : canvas.images()) {
                 if (q.texture.value == garage.texture.value)
-                    large = q.positions[0][0] == 26 && q.positions[0][1] == 320 &&
-                            q.positions[2][0] == 282 && q.positions[2][1] == 576;
+                    large = ui_positions(q)[0][0] == 26 && ui_positions(q)[0][1] == 320 &&
+                            ui_positions(q)[2][0] == 282 && ui_positions(q)[2][1] == 576;
                 if (q.texture.value == start.texture.value)
-                    small = q.positions[0][0] == 504 && q.positions[0][1] == 356 &&
-                            q.positions[2][0] == 632 && q.positions[2][1] == 484;
-                name |= q.texture.value == cyber14.texture.value && q.positions[0][1] == 150;
-                point |= q.texture.value == score.texture.value && q.positions[0][1] ==
+                    small = ui_positions(q)[0][0] == 504 && ui_positions(q)[0][1] == 356 &&
+                            ui_positions(q)[2][0] == 632 && ui_positions(q)[2][1] == 484;
+                name |= q.texture.value == cyber14.texture.value && ui_positions(q)[0][1] == 150;
+                point |= q.texture.value == score.texture.value && ui_positions(q)[0][1] ==
                          155 - canvas.font_height(FrontendFont::score) / 2;
             }
             assert(large && small && name && point);
@@ -159,10 +127,10 @@ int main(int argc, char** argv) {
             canvas.begin();
             assert(FrontendCustom::draw(canvas, summary, error) == Result::ok);
             bool halfway{};
-            for (const auto& q : canvas.commands())
+            for (const auto& q : canvas.images())
                 if (q.texture.value == start.texture.value)
-                    halfway = q.positions[0][0] == 486 && q.positions[0][1] == 338 &&
-                              q.positions[2][0] - q.positions[0][0] == 192;
+                    halfway = ui_positions(q)[0][0] == 486 && ui_positions(q)[0][1] == 338 &&
+                              ui_positions(q)[2][0] - ui_positions(q)[0][0] == 192;
             assert(halfway);
         }
         // Dialog geometry and flag=3 text anchoring from 004afd70/004b090a.
@@ -199,8 +167,8 @@ int main(int argc, char** argv) {
                         std::string("A\x01"
                                     "B"),
                         false, .8f);
-            assert(canvas.commands().size() == 2);
-            assert(canvas.commands()[1].positions[0][0] ==
+            assert(canvas.images().size() == 2);
+            assert(ui_positions(canvas.images()[1])[0][0] ==
                    static_cast<int>((original_font.glyph('A').width + 1) * .8f) +
                        static_cast<int>(.8f));
             for (float scale : {.8f, 1.f, 1.3f}) {
@@ -209,12 +177,12 @@ int main(int argc, char** argv) {
                 canvas.begin();
                 canvas.text(FrontendFont::small, 320, 217, "A A", true, scale, 0xffffffff,
                             0xffffffff, FrontendVerticalAlign::center);
-                assert(canvas.commands().size() == 2);
+                assert(canvas.images().size() == 2);
                 const int left = 320 - expected_width("A A", scale) / 2;
                 const int top = 217 - static_cast<int>(original_font.height() * scale / 2);
-                assert(canvas.commands()[0].positions[0][0] == left);
-                assert(canvas.commands()[0].positions[0][1] == top);
-                assert(canvas.commands()[1].positions[0][0] ==
+                assert(ui_positions(canvas.images()[0])[0][0] == left);
+                assert(ui_positions(canvas.images()[0])[0][1] == top);
+                assert(ui_positions(canvas.images()[1])[0][0] ==
                        left + static_cast<int>((original_font.glyph('A').width + 1) * scale) +
                            static_cast<int>(original_font.space_width() * scale));
             }
@@ -225,20 +193,20 @@ int main(int argc, char** argv) {
             dialog.selected = 1;
             canvas.begin();
             assert(FrontendCustom::draw(canvas, dialog, error) == Result::ok);
-            const auto commands = canvas.commands();
+            const auto commands = canvas.images();
             assert(commands.front().texture.value == confirmation.panel_sprite.texture.value);
-            assert(std::abs(commands.front().colors[0][3] - .6f) < 1e-6f);
-            assert(commands[1].positions[0][0] == 320 - expected_width(dialog.message, 1) / 2);
-            assert(commands[1].positions[0][1] == 217 - original_font.height() / 2);
-            assert(commands.back().colors[0] == (std::array<float, 4>{0, 1, 0, 1}));
+            assert(std::abs(ui_colors(commands.front())[0][3] - .6f) < 1e-6f);
+            assert(ui_positions(commands[1])[0][0] == 320 - expected_width(dialog.message, 1) / 2);
+            assert(ui_positions(commands[1])[0][1] == 217 - original_font.height() / 2);
+            assert(ui_colors(commands.back())[0] == (std::array<float, 4>{0, 1, 0, 1}));
             // The single-button rejection is opaque and has the original green/yellow tail.
             dialog.variant = "notice";
             dialog.message = "YOU DO NOT HAVE ENOUGH MONEY!";
             canvas.begin();
             assert(FrontendCustom::draw(canvas, dialog, error) == Result::ok);
-            assert(canvas.commands().front().colors[0][3] == 1);
-            assert(canvas.commands().back().colors[0] == (std::array<float, 4>{0, 1, 0, 1}));
-            assert(canvas.commands().back().colors[2] ==
+            assert(ui_colors(canvas.images().front())[0][3] == 1);
+            assert(ui_colors(canvas.images().back())[0] == (std::array<float, 4>{0, 1, 0, 1}));
+            assert(ui_colors(canvas.images().back())[2] ==
                    (std::array<float, 4>{0, 1, 20 / 255.f, 1}));
         }
         FrontendCustomState state;
@@ -271,7 +239,7 @@ int main(int argc, char** argv) {
                         return 1;
                     }
                     assert(canvas.submit() == Result::ok);
-                    assert(!renderer.frame.empty());
+                    assert(!renderer.ui.empty());
                 }
             }
         }
@@ -324,20 +292,20 @@ int main(int argc, char** argv) {
         assert(FrontendCustom::draw(canvas, state, error) == Result::ok);
         bool item_arrow{}, selected_gradient{}, description_overflow{}, mechanic_at_native_y{},
             body_at_native_position{};
-        for (const auto& quad : canvas.commands()) {
+        for (const auto& quad : canvas.images()) {
             if (quad.texture.value == nebula.texture.value) {
-                item_arrow |= quad.positions[0][0] == 20 && quad.positions[0][1] == 50;
-                selected_gradient |= quad.positions[0][1] == 50 &&
-                                     std::abs(quad.colors[0][3] - 150.f / 255) < .0001f &&
-                                     quad.colors[2][0] == 1 && quad.colors[2][1] == 1 &&
-                                     quad.colors[2][2] == 0;
-                description_overflow |= quad.positions[0][0] == 30 && quad.positions[0][1] > 260;
+                item_arrow |= ui_positions(quad)[0][0] == 20 && ui_positions(quad)[0][1] == 50;
+                selected_gradient |= ui_positions(quad)[0][1] == 50 &&
+                                     std::abs(ui_colors(quad)[0][3] - 150.f / 255) < .0001f &&
+                                     ui_colors(quad)[2][0] == 1 && ui_colors(quad)[2][1] == 1 &&
+                                     ui_colors(quad)[2][2] == 0;
+                description_overflow |= ui_positions(quad)[0][0] == 30 && ui_positions(quad)[0][1] > 260;
             }
             mechanic_at_native_y |= quad.texture.value == mechanic.texture.value &&
-                                    quad.positions[0][0] == 20 && quad.positions[0][1] == 190;
+                                    ui_positions(quad)[0][0] == 20 && ui_positions(quad)[0][1] == 190;
             body_at_native_position |= quad.texture.value == body_icon.texture.value &&
-                                       quad.positions[0][0] == 473 && quad.positions[0][1] == 375 &&
-                                       quad.positions[2][1] == 441;
+                                       ui_positions(quad)[0][0] == 473 && ui_positions(quad)[0][1] == 375 &&
+                                       ui_positions(quad)[2][1] == 441;
         }
         assert(item_arrow && selected_gradient && description_overflow && mechanic_at_native_y &&
                body_at_native_position);
@@ -369,10 +337,10 @@ int main(int argc, char** argv) {
         assert(FrontendCustom::draw(canvas, state, error) == Result::ok);
         std::set<int> filled_bar_widths;
         bool damaged_health_color{};
-        for (const auto& quad : canvas.commands()) {
-            const auto& color = quad.colors[0];
-            const auto width = static_cast<int>(quad.positions[1][0] - quad.positions[0][0]);
-            const auto height = static_cast<int>(quad.positions[2][1] - quad.positions[0][1]);
+        for (const auto& quad : canvas.images()) {
+            const auto& color = ui_colors(quad)[0];
+            const auto width = static_cast<int>(ui_positions(quad)[1][0] - ui_positions(quad)[0][0]);
+            const auto height = static_cast<int>(ui_positions(quad)[2][1] - ui_positions(quad)[0][1]);
             if (height == 5 && std::abs(color[0] - 70.f / 255) < .0001f &&
                 std::abs(color[1] - 240.f / 255) < .0001f)
                 filled_bar_widths.insert(width);
@@ -383,16 +351,16 @@ int main(int argc, char** argv) {
         assert(damaged_health_color);
         std::size_t regions{};
         bool sampled_meter{};
-        for (const auto& quad : canvas.commands()) {
+        for (const auto& quad : canvas.images()) {
             if (quad.texture.value == damage_atlas.texture.value) {
                 ++regions;
-                if (quad.positions[0][0] == 209 && quad.positions[0][1] == 413) {
-                    assert(quad.positions[2][0] == 242 && quad.positions[2][1] == 474);
-                    assert(quad.uv[0][0] == 14.f / 128 && quad.uv[0][1] == 1 - 28.f / 128);
+                if (ui_positions(quad)[0][0] == 209 && ui_positions(quad)[0][1] == 413) {
+                    assert(ui_positions(quad)[2][0] == 242 && ui_positions(quad)[2][1] == 474);
+                    assert(ui_uv(quad)[0][0] == 14.f / 128 && ui_uv(quad)[0][1] == 1 - 28.f / 128);
                 }
             }
             sampled_meter |= quad.texture.value == meter.texture.value &&
-                             quad.uv[0][1] == 1 - 1.f / 32 && quad.uv[2][1] == 1 - 6.f / 32;
+                             ui_uv(quad)[0][1] == 1 - 1.f / 32 && ui_uv(quad)[2][1] == 1 - 6.f / 32;
         }
         assert(regions == 5 && sampled_meter);
         // Font1's original top-only +5 offset must not translate its lower edge.
@@ -400,9 +368,9 @@ int main(int argc, char** argv) {
         canvas.begin();
         assert(FrontendCustom::draw(canvas, state, error) == Result::ok);
         bool slanted_category{};
-        for (const auto& quad : canvas.commands())
-            slanted_category |= quad.positions[0][0] == 55 && quad.positions[3][0] == 50 &&
-                                quad.positions[0][1] == 50;
+        for (const auto& quad : canvas.images())
+            slanted_category |= ui_positions(quad)[0][0] == 55 && ui_positions(quad)[3][0] == 50 &&
+                                ui_positions(quad)[0][1] == 50;
         assert(slanted_category);
         Configuration characters;
         assert(characters.load(resources, "Screens/SelectCharacter/Data.ini") == Result::ok);
@@ -438,15 +406,15 @@ int main(int argc, char** argv) {
         canvas.begin();
         assert(FrontendCustom::draw(canvas, state, error) == Result::ok);
         bool entering = false;
-        for (const auto& quad : canvas.commands())
-            entering |= quad.positions[0][0] == 641;
+        for (const auto& quad : canvas.images())
+            entering |= ui_positions(quad)[0][0] == 641;
         assert(entering);
         state.elapsed = .501;
         canvas.begin();
         assert(FrontendCustom::draw(canvas, state, error) == Result::ok);
         bool arrived = false;
-        for (const auto& quad : canvas.commands())
-            arrived |= quad.positions[0][0] == 140;
+        for (const auto& quad : canvas.images())
+            arrived |= ui_positions(quad)[0][0] == 140;
         assert(arrived);
         state.screen = "graphics";
         state.rows.clear();
@@ -456,6 +424,6 @@ int main(int argc, char** argv) {
         state.loading_progress = 2;
         assert(FrontendCustom::draw(canvas, state, error) == Result::invalid_argument);
     }
-    assert(renderer.textures.empty() && renderer.frame.empty());
+    assert(renderer.textures.empty() && renderer.ui.empty());
     std::cout << "CUSTOM_FRONTEND_ASSETS_OK\n";
 }

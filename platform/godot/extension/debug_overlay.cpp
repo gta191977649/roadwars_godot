@@ -1,11 +1,12 @@
-#include "platform/godot/rendering/server_renderer.hpp"
+#include "platform/godot/rendering/godot_scene_presentation.hpp"
 #include "platform/godot/extension/frame_trace.hpp"
 #include "platform/godot/extension/debug_overlay.hpp"
-#include "platform/godot/rendering/entity_state_bridge.hpp"
+#include "platform/godot/rendering/entity_scene.hpp"
 #include "game_src/core/not_implemented.hpp"
 #include <algorithm>
 #include <cstdio>
 #include <godot_cpp/classes/display_server.hpp>
+#include <godot_cpp/classes/dir_access.hpp>
 #include <godot_cpp/classes/engine.hpp>
 #include <godot_cpp/classes/time.hpp>
 #include <godot_cpp/classes/file_access.hpp>
@@ -113,7 +114,7 @@ DebugOverlayAdapter::DebugOverlayAdapter(godot::Node& host)
     ui_ = std::make_unique<extensions::DebugOverlay>(messages_, std::move(font));
     diagnostic_messages.store(messages_);
     diagnostic_handler.store(capture_diagnostic);
-    layer_ = GodotEntityStateBridge::attach<godot::CanvasLayer>(host, "DebugOverlay");
+    layer_ = GodotEntityScene::attach<godot::CanvasLayer>(host, "DebugOverlay");
     layer_->set_layer(1000);
 }
 DebugOverlayAdapter::~DebugOverlayAdapter() {
@@ -124,7 +125,7 @@ DebugOverlayAdapter::~DebugOverlayAdapter() {
     memdelete(layer_);
 
 }
-void DebugOverlayAdapter::frame(double delta, bool interactive, ServerRenderer* renderer) {
+void DebugOverlayAdapter::frame(double delta, bool interactive, GodotScenePresentation* renderer) {
     const auto now = godot::Time::get_singleton()->get_ticks_usec();
     const auto frame = godot::Engine::get_singleton()->get_process_frames();
     // Normal play and externally stepped races both draw here. Count each engine frame once.
@@ -167,26 +168,190 @@ void DebugOverlayAdapter::frame(double delta, bool interactive, ServerRenderer* 
                         godot::RenderingServer::VIEWPORT_RENDER_INFO_PRIMITIVES_IN_FRAME)));
     const auto size = viewport_->get_visible_rect().size;
     auto data = ui_->frame(size.x, size.y, static_cast<float>(delta), dpi, triangles_, interactive,
-                           renderer ? &renderer->classic_controls() : nullptr);
+                           renderer ? &renderer->classic_controls() : nullptr,
+                           [this] {
+                               if (extra_windows) extra_windows();
+                               else draw_material_lab();
+                           });
     if (renderer) renderer->sync_classic_controls();
     render(data);
 }
+void DebugOverlayAdapter::draw_material_lab() {
+    auto* lab = layer_->get_parent()->get_node_or_null(godot::NodePath("Presentation/MaterialLab"));
+    if (!lab) {
+        material_preview_.unref();
+        ui_->request_material_lab = false;
+        return;
+    }
+    if (ui_->request_material_lab) {
+        lab->call("open_lab");
+        ui_->request_material_lab = false;
+    }
+    godot::Object* object = lab->get("panel");
+    auto* panel = godot::Object::cast_to<godot::Node>(object);
+    if (!panel) {
+        material_preview_.unref();
+        return;
+    }
+    const godot::Dictionary state = panel->call("debug_state");
+    const godot::Dictionary values = state["values"];
+    material_preview_ = state["preview"];
+    const float scale = ui_->scale();
+    const auto display = ImGui::GetIO().DisplaySize;
+    ImGui::SetNextWindowSize(ImVec2(std::min(740 * scale, display.x - 24 * scale),
+                                  std::min(640 * scale, display.y - 24 * scale)),
+                            ImGuiCond_FirstUseEver);
+    bool open = true;
+    if (ImGui::Begin("RoadWars Material Lab", &open, ImGuiWindowFlags_NoSavedSettings)) {
+        if (material_preview_.is_valid()) {
+            const float width = std::min(ImGui::GetContentRegionAvail().x, 620 * scale);
+            ImGui::Image(reinterpret_cast<ImTextureID>(2), ImVec2(width, width / 3.1f));
+        }
+        const auto dropdown = [&](const char* label, const char* selected,
+                                  const godot::Array& choices, const char* action) {
+            const auto current = godot::String(selected).utf8();
+            if (ImGui::BeginCombo(label, current.get_data())) {
+                for (int64_t i = 0; i < choices.size(); ++i) {
+                    const godot::String choice = choices[i];
+                    if (ImGui::Selectable(choice.utf8().get_data(), choice == selected))
+                        panel->call(action, choice);
+                }
+                ImGui::EndCombo();
+            }
+        };
+        const godot::String selected = state["selected"];
+        const godot::String kind = values.get("kind", "unknown");
+        const godot::String source = values.get("source", "Flat");
+        const godot::String coordinates = values.get("projection", "World XZ");
+        dropdown("Original texture", selected.utf8().get_data(), state["ids"], "select_surface");
+        dropdown("Material type", kind.utf8().get_data(), state["types"], "change_type");
+        dropdown("Compare / normal source", source.utf8().get_data(), state["modes"], "change_source");
+        if (ImGui::BeginCombo("Coordinates", coordinates.utf8().get_data())) {
+            for (const char* option : {"World XZ", "UV"})
+                if (ImGui::Selectable(option, coordinates == option))
+                    panel->call("edit_value", "projection", option);
+            ImGui::EndCombo();
+        }
+        const auto number = [&](const char* label, const char* key, float low, float high) {
+            float value = values.get(key, low);
+            if (ImGui::SliderFloat(label, &value, low, high, "%.3f"))
+                panel->call("edit_value", key, value);
+        };
+        number("Normal strength", "strength", 0, 2);
+        number("Meso intensity", "meso", 0, 2);
+        number("Micro intensity", "micro", 0, 2);
+        number("Meso tiling multiplier", "meso_scale", .1f, 8);
+        number("Micro tiling multiplier", "micro_scale", .1f, 8);
+        number("Height amplitude (mm)", "height_mm", .01f, 30);
+        const bool dry = state["dry"];
+        number("Roughness", "roughness", dry ? .65f : .08f, 1);
+        ImGui::BeginDisabled(dry);
+        number("Metallic", "metallic", 0, 1);
+        ImGui::EndDisabled();
+        number("Dielectric specular", "specular", 0, .6f);
+        number("Fade start (m)", "fade_start", 0, 250);
+        number("Fade end (m)", "fade_end", .1f, 500);
+        number("Specular anti-aliasing", "aa", 0, 1);
+        bool rotate = state["rotate"];
+        if (ImGui::Checkbox("Rotate preview light", &rotate))
+            panel->set("rotate_light", rotate);
+        ImGui::InputText("Normal PNG path", normal_path_.data(), normal_path_.size());
+        if (ImGui::Button("Browse normal PNG...")) {
+            normal_directory_ = godot::String::utf8(normal_path_.data()).get_base_dir();
+            if (normal_directory_.is_empty())
+                normal_directory_ = godot::OS::get_singleton()->get_system_dir(godot::OS::SYSTEM_DIR_DESKTOP);
+            normal_browser_refresh_ = true;
+            ImGui::OpenPopup("Choose normal PNG");
+        }
+        bool browse_open = true;
+        ImGui::SetNextWindowSize(ImVec2(600 * scale, 430 * scale), ImGuiCond_FirstUseEver);
+        if (ImGui::BeginPopupModal("Choose normal PNG", &browse_open)) {
+            if (normal_browser_refresh_) {
+                normal_folders_ = godot::DirAccess::get_directories_at(normal_directory_);
+                normal_files_ = godot::DirAccess::get_files_at(normal_directory_);
+                normal_browser_refresh_ = false;
+            }
+            ImGui::TextWrapped("%s", normal_directory_.utf8().get_data());
+            if (ImGui::Button("Parent directory")) {
+                normal_directory_ = normal_directory_.path_join("..").simplify_path();
+                normal_browser_refresh_ = true;
+            }
+            ImGui::BeginChild("Files", ImVec2(0, 250 * scale), true);
+            for (int64_t i = 0; i < normal_folders_.size(); ++i) {
+                const auto folder = normal_folders_[i];
+                const auto label = godot::String("[Directory] ") + folder;
+                if (ImGui::Selectable(label.utf8().get_data())) {
+                    normal_directory_ = normal_directory_.path_join(folder);
+                    normal_browser_refresh_ = true;
+                    break;
+                }
+            }
+            for (int64_t i = 0; i < normal_files_.size(); ++i) {
+                const auto file = normal_files_[i];
+                if (file.to_lower().ends_with(".png") && ImGui::Selectable(file.utf8().get_data())) {
+                    const auto path = normal_directory_.path_join(file).utf8();
+                    const auto length = std::min<std::size_t>(path.length(), normal_path_.size() - 1);
+                    std::copy_n(path.get_data(), length, normal_path_.data());
+                    normal_path_[length] = 0;
+                }
+            }
+            ImGui::EndChild();
+            ImGui::InputText("Full path", normal_path_.data(), normal_path_.size());
+            if (ImGui::Button("Load PNG")) {
+                panel->call("import_normal_path", godot::String::utf8(normal_path_.data()));
+                ImGui::CloseCurrentPopup();
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Cancel")) ImGui::CloseCurrentPopup();
+            ImGui::EndPopup();
+        }
+        if (ImGui::Button("Load authored or archived normal PNG"))
+            panel->call("import_normal_path", godot::String::utf8(normal_path_.data()));
+        if (ImGui::Button("Save approved profile for this texture"))
+            panel->call("save_profile");
+        const godot::String message = state["message"];
+        ImGui::TextWrapped("%s", message.utf8().get_data());
+    }
+    ImGui::End();
+    if (!open) {
+        panel->call("close");
+        material_preview_.unref();
+    }
+}
 void DebugOverlayAdapter::render(ImDrawData* data) {
-    auto server = godot::RenderingServer::get_singleton();
+    auto* server = godot::RenderingServer::get_singleton();
     if (font_revision_ != ui_->font_revision()) {
         int width, height;
-        const auto pixels = ui_->font_pixels(width, height);
+        const auto* pixels = ui_->font_pixels(width, height);
         godot::PackedByteArray bytes;
-        bytes.resize(width * height * 4);
+        bytes.resize(int64_t(width) * height * 4);
         std::copy_n(pixels, bytes.size(), bytes.ptrw());
-        auto image =
+        const auto image =
             godot::Image::create_from_data(width, height, false, godot::Image::FORMAT_RGBA8, bytes);
         font_ = godot::ImageTexture::create_from_image(image);
         font_revision_ = ui_->font_revision();
     }
     std::size_t used = 0;
     for (int list_index = 0; list_index < data->CmdListsCount; ++list_index) {
-        const auto list = data->CmdLists[list_index];
+        const auto* list = data->CmdLists[list_index];
+        // Convert each ImGui vertex list once, sharing its packed arrays across commands.
+        godot::PackedVector2Array points, uvs;
+        godot::PackedColorArray colors;
+        points.resize(list->VtxBuffer.Size);
+        uvs.resize(list->VtxBuffer.Size);
+        colors.resize(list->VtxBuffer.Size);
+        auto* point = points.ptrw();
+        auto* uv = uvs.ptrw();
+        auto* color = colors.ptrw();
+        for (int i = 0; i < list->VtxBuffer.Size; ++i) {
+            const auto& vertex = list->VtxBuffer[i];
+            point[i] = {vertex.pos.x - data->DisplayPos.x, vertex.pos.y - data->DisplayPos.y};
+            uv[i] = {vertex.uv.x, vertex.uv.y};
+            color[i] = godot::Color((vertex.col & 255) / 255.f,
+                                   ((vertex.col >> 8) & 255) / 255.f,
+                                   ((vertex.col >> 16) & 255) / 255.f,
+                                   ((vertex.col >> 24) & 255) / 255.f);
+        }
         for (const auto& command : list->CmdBuffer) {
             if (command.UserCallback) {
                 if (command.UserCallback != ImDrawCallback_ResetRenderState)
@@ -195,45 +360,43 @@ void DebugOverlayAdapter::render(ImDrawData* data) {
             }
             if (!command.ElemCount)
                 continue;
+            const godot::Vector2 corner(command.ClipRect.x - data->DisplayPos.x,
+                                         command.ClipRect.y - data->DisplayPos.y);
+            const godot::Vector2 size(command.ClipRect.z - command.ClipRect.x,
+                                     command.ClipRect.w - command.ClipRect.y);
+            if (size.x <= 0 || size.y <= 0)
+                continue;
             if (used == draw_items_.size()) {
                 trace_resource(FrameResource::ui_item);
-                auto* clip = GodotEntityStateBridge::attach<godot::Control>(
-                    *layer_, "Clip_" + godot::String::num_uint64(used));
-                DrawItem item{clip, GodotEntityStateBridge::attach<CanvasDrawList>(*clip, "Triangles")};
-                item.clip->set_mouse_filter(godot::Control::MOUSE_FILTER_IGNORE);
-                item.clip->set_clip_contents(true);
-                draw_items_.push_back(item);
+                auto* node = GodotEntityScene::attach<godot::Node2D>(
+                    *layer_, "ImGuiCommand_" + godot::String::num_uint64(used));
+                draw_items_.push_back({node, {}});
             }
-            const auto& item = draw_items_[used++];
-            item.clip->show();
-            item.triangles->clear();
-            const godot::Vector2 corner(command.ClipRect.x, command.ClipRect.y);
-            item.clip->set_position(corner);
-            item.clip->set_size({command.ClipRect.z - corner.x, command.ClipRect.w - corner.y});
-            item.triangles->set_position(-corner);
-            godot::PackedVector2Array points, uvs;
-            godot::PackedColorArray colors;
-            godot::PackedInt32Array indices;
-            points.resize(list->VtxBuffer.Size);
-            uvs.resize(list->VtxBuffer.Size);
-            colors.resize(list->VtxBuffer.Size);
-            for (int i = 0; i < list->VtxBuffer.Size; ++i) {
-                const auto& vertex = list->VtxBuffer[i];
-                const auto color = vertex.col;
-                points.set(i, godot::Vector2(vertex.pos.x, vertex.pos.y));
-                uvs.set(i, godot::Vector2(vertex.uv.x, vertex.uv.y));
-                colors.set(i, godot::Color((color & 255) / 255.0f, ((color >> 8) & 255) / 255.0f,
-                                           ((color >> 16) & 255) / 255.0f,
-                                           ((color >> 24) & 255) / 255.0f));
-            }
-            indices.resize(command.ElemCount);
+            auto& item = draw_items_[used++];
+            const auto canvas = item.node->get_canvas_item();
+            server->canvas_item_clear(canvas);
+            item.node->set_position(corner);
+            item.node->show();
+            // Node-owned canvas clipping replaces Control widgets entirely. This private
+            // submission path is exclusive to ImGui diagnostics, never game UI or world geometry.
+            server->canvas_item_set_custom_rect(canvas, true, godot::Rect2({}, size));
+            server->canvas_item_set_clip(canvas, true);
+            server->canvas_item_add_set_transform(canvas, godot::Transform2D(0, -corner));
+            item.indices.resize(command.ElemCount);
+            auto* indices = item.indices.ptrw();
             for (unsigned i = 0; i < command.ElemCount; ++i)
-                indices.set(i, list->IdxBuffer[command.IdxOffset + i] + command.VtxOffset);
-            item.triangles->append(indices, points, colors, uvs, font_);
+                indices[i] = list->IdxBuffer[command.IdxOffset + i] + command.VtxOffset;
+            const auto texture = command.GetTexID() == reinterpret_cast<ImTextureID>(2) &&
+                                         material_preview_.is_valid()
+                                     ? material_preview_->get_rid() : font_->get_rid();
+            server->canvas_item_add_triangle_array(canvas, item.indices, points, colors, uvs,
+                                                  {}, {}, texture);
         }
     }
-    for (; used < draw_items_.size(); ++used)
-        draw_items_[used].clip->hide();
+    for (; used < draw_items_.size(); ++used) {
+        server->canvas_item_clear(draw_items_[used].node->get_canvas_item());
+        draw_items_[used].node->hide();
+    }
 }
 bool DebugOverlayAdapter::input(const godot::Ref<godot::InputEvent>& event, bool interactive) {
     if (!interactive)

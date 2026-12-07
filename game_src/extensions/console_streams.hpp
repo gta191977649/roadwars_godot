@@ -1,5 +1,6 @@
 #pragma once
-#include "game_src/extensions/debug_overlay.hpp"
+#include "game_src/extensions/debug_messages.hpp"
+#include <memory>
 #include <ostream>
 #include <streambuf>
 

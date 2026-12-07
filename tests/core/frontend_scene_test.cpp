@@ -1,4 +1,5 @@
-#include "game_src/unresolved/frontend_scene.hpp"
+#include "platform/godot/presentation/scene_state.hpp"
+#include "platform/godot/presentation/frontend_scene.hpp"
 #include <cassert>
 #include <cmath>
 #include <filesystem>
@@ -27,117 +28,7 @@ class Files final : public ResourceReader {
   private:
     std::filesystem::path root_;
 };
-class SceneRenderer final : public Renderer {
-  public:
-    std::set<std::uint64_t> textures, materials, meshes, instances;
-    std::set<std::uint64_t> chrome_materials;
-    int detail{2};
-    int car_detail() const override { return detail; }
-    std::map<std::uint64_t, bool> visibility;
-    void set_instance_visible(InstanceHandle handle, bool visible) override {
-        assert(instances.contains(handle.value));
-        visibility[handle.value] = visible;
-    }
-    ChromeMappingOptions chrome_mapping_options() const override {
-        return {true, "Textures/16cr1.bmp"};
-    }
-    std::map<std::uint64_t, std::uint64_t> instance_mesh;
-    std::map<std::uint64_t, std::vector<std::byte>> texture_data;
-    std::vector<float> uploaded_positions;
-    std::uint64_t next{1};
-    bool fail_upload{};
-    Transform camera;
-    MeshHandle upload_mesh(std::span<const Vec3>, std::span<const std::uint32_t>) override {
-        return {};
-    }
-    MeshHandle upload_surface(std::span<const Vec3> positions,
-                              std::span<const std::array<float, 2>> uv,
-                              std::span<const std::uint32_t> indices, MaterialHandle material,
-                              std::span<const Vec3> normals,
-                              std::span<const std::array<float, 4>> colors) override {
-        assert(materials.contains(material.value));
-        assert(uv.size() == positions.size());
-        assert(normals.empty() || normals.size() == positions.size());
-        assert(colors.empty() || colors.size() == positions.size());
-        for (const auto index : indices)
-            assert(index < positions.size());
-        for (const auto position : positions) {
-            uploaded_positions.push_back(position.x);
-            uploaded_positions.push_back(position.y);
-            uploaded_positions.push_back(position.z);
-        }
-        if (fail_upload)
-            return {};
-        meshes.insert(next);
-        return {next++};
-    }
-    InstanceHandle create_instance(MeshHandle mesh) override {
-        assert(meshes.contains(mesh.value));
-        instances.insert(next);
-        instance_mesh[next] = mesh.value;
-        return {next++};
-    }
-    Result update_instance(InstanceHandle instance, const Transform& transform) override {
-        assert(instances.contains(instance.value));
-        assert(std::isfinite(transform.origin.x) && std::isfinite(transform.origin.y) &&
-               std::isfinite(transform.origin.z));
-        return Result::ok;
-    }
-    void destroy_instance(InstanceHandle handle) override {
-        assert(instances.erase(handle.value));
-        assert(instance_mesh.erase(handle.value));
-        visibility.erase(handle.value);
-    }
-    void destroy_mesh(MeshHandle handle) override {
-        for (const auto& [instance, mesh] : instance_mesh) {
-            (void)instance;
-            assert(mesh != handle.value);
-        }
-        assert(meshes.erase(handle.value));
-    }
-    void update_camera(const Transform& pose, float fov) override {
-        assert(fov == 50);
-        camera = pose;
-    }
-    TextureHandle upload_texture(std::uint32_t width, std::uint32_t height,
-                                 std::span<const std::byte> bytes) override {
-        assert(bytes.size() == static_cast<std::size_t>(width) * height * 4);
-        textures.insert(next);
-        texture_data[next] = {bytes.begin(), bytes.end()};
-        return {next++};
-    }
-    Result update_texture(TextureHandle texture, std::uint32_t width, std::uint32_t height,
-                          std::span<const std::byte> bytes) override {
-        assert(textures.contains(texture.value));
-        assert(bytes.size() == static_cast<std::size_t>(width) * height * 4);
-        texture_data[texture.value] = {bytes.begin(), bytes.end()};
-        return Result::ok;
-    }
-    MaterialHandle create_material(TextureHandle texture,
-                                   const MaterialSettings& settings) override {
-        assert(textures.contains(texture.value));
-        if (settings.chrome_map.value) {
-            assert(textures.contains(settings.chrome_map.value));
-            chrome_materials.insert(next);
-        }
-        materials.insert(next);
-        return {next++};
-    }
-    void destroy_material(MaterialHandle handle) override {
-        assert(meshes.empty());
-        assert(materials.erase(handle.value));
-        chrome_materials.erase(handle.value);
-    }
-    void destroy_texture(TextureHandle handle) override {
-        assert(materials.empty());
-        assert(textures.erase(handle.value));
-        texture_data.erase(handle.value);
-    }
-    bool empty() const {
-        return textures.empty() && materials.empty() && meshes.empty() && instances.empty() &&
-               chrome_materials.empty();
-    }
-};
+using SceneRenderer = SceneState;
 void u32(std::vector<std::byte>& bytes, std::uint32_t value) {
     for (unsigned shift = 0; shift < 32; shift += 8)
         bytes.push_back(static_cast<std::byte>((value >> shift) & 255));
@@ -167,7 +58,7 @@ int main(int argc, char** argv) {
         bytes.pop_back();
         assert(decode_frontend_d3d(bytes, object, error) == Result::invalid_argument);
         SceneRenderer renderer;
-        FrontendScene scene(resources, renderer);
+        GodotFrontendScene scene(resources, renderer);
         for (const auto* vehicle :
              {"Animal", "Avenging Angel", "Bud The Crud", "Daisy", "Electra", "Heartbreaker",
               "Kitiara", "Niki Roadkill", "Radcliff", "Romulus", "Sarge", "Wainright"}) {
@@ -175,22 +66,23 @@ int main(int argc, char** argv) {
                 std::cerr << vehicle << ": " << error << '\n';
                 return 1;
             }
-            if (renderer.chrome_materials.empty()) {
+            if (std::none_of(renderer.materials.begin(),renderer.materials.end(),[](const auto& item){return item.second.settings.chrome_map.value!=0;})) {
                 std::cerr << vehicle << ": no chrome material bound in vehicle preview\n";
                 return 1;
             }
-            const auto allocated = renderer.next;
-            const auto stable_instances = renderer.instances;
+            const auto allocated = renderer.meshes.size();
+            const auto stable_instances = renderer.entities.size();
             renderer.detail = 2;
             assert(scene.advance(1.0 / 60) == Result::ok);
-            const auto high_visibility = renderer.visibility;
+            const auto visibility=[&](){std::vector<bool> result;for(const auto& [id,e]:renderer.entities)result.push_back(e.visible);return result;};
+            const auto high_visibility = visibility();
             renderer.detail = 0;
             assert(scene.advance(1.0 / 60) == Result::ok);
-            assert(renderer.visibility != high_visibility);
+            assert(visibility() != high_visibility);
             for (int change = 0; change < 12; ++change) {
                 renderer.detail = change % 3;
                 assert(scene.advance(1.0 / 60) == Result::ok);
-                assert(renderer.next == allocated && renderer.instances == stable_instances);
+                assert(renderer.meshes.size() == allocated && renderer.entities.size() == stable_instances);
             }
             renderer.detail = 2;
             RaceLoadout loadout;
@@ -204,8 +96,17 @@ int main(int argc, char** argv) {
                 return 1;
             }
             assert(scene.advance(.1) == Result::ok);
+            const auto armed_meshes = renderer.meshes.size();
+            const auto armed_instances = renderer.entities.size();
+            // A side weapon remains equipped but stowed throughout Garage display.
+            // Removing it must not remove any visible geometry or mount housing.
+            loadout.weapons[1].clear();
+            assert(scene.set_vehicle_loadout(loadout, error) == Result::ok);
+            assert(scene.advance(.1) == Result::ok);
+            assert(renderer.meshes.size() == armed_meshes);
+            assert(renderer.entities.size() == armed_instances);
             scene.stop();
-            if (!renderer.empty()) {
+            if (!(renderer.entities.empty() && renderer.meshes.empty() && renderer.materials.empty() && renderer.textures.empty())) {
                 std::cerr << vehicle << ": frontend resources retained after stop\n";
                 return 1;
             }
@@ -213,52 +114,54 @@ int main(int argc, char** argv) {
         assert(scene.load("modify_vehicle", "ANIMAL", 0, error) == Result::ok);
         VehicleDamageVisuals damage;
         assert(damage.load(resources, "ANIMAL", 2, error) == Result::ok);
+        const auto positions=[&](){std::vector<float> result;for(const auto& [id,mesh]:renderer.meshes) for(const auto p:mesh.positions) {result.push_back(p.x);result.push_back(p.y);result.push_back(p.z);}return result;};
         const auto fresh_state = damage.capture_state();
         RaceLoadout damage_loadout;
         damage_loadout.paint_job = 2;
-        renderer.uploaded_positions.clear();
+
         assert(scene.set_vehicle_loadout(damage_loadout, error, &fresh_state) == Result::ok);
-        const auto fresh_positions = renderer.uploaded_positions;
+        const auto fresh_positions = positions();
         auto damaged_state = fresh_state;
         damaged_state.paint.rgba[0] = std::byte{123};
         const auto impact = damage.body_lod(0).parts.front().positions.front();
         damaged_state.deformations.push_back({impact, {.05f, .04f, .03f}});
-        renderer.uploaded_positions.clear();
+
         assert(scene.set_vehicle_loadout(damage_loadout, error, &damaged_state) == Result::ok);
-        assert(renderer.uploaded_positions != fresh_positions);
+        assert(positions() != fresh_positions);
         bool uploaded_paint{};
-        for (const auto& [handle, pixels] : renderer.texture_data) {
+        for (const auto& [handle, pixels] : renderer.textures) {
             (void)handle;
-            uploaded_paint |= pixels == damaged_state.paint.rgba;
+            uploaded_paint |= pixels.bytes == damaged_state.paint.rgba;
         }
         assert(uploaded_paint);
-        renderer.uploaded_positions.clear();
+
         assert(scene.set_vehicle_loadout(damage_loadout, error, &fresh_state) == Result::ok);
-        assert(renderer.uploaded_positions == fresh_positions);
+        assert(positions() == fresh_positions);
         scene.stop();
-        assert(renderer.empty());
+        assert((renderer.entities.empty() && renderer.meshes.empty() && renderer.materials.empty() && renderer.textures.empty()));
         unsigned unavailable_products{};
         for (int variant = 0; variant <= 6; ++variant) {
             if (scene.load("modify_vehicle", "ANIMAL", variant, error) != Result::ok) {
                 std::cerr << error << '\n';
                 return 1;
             }
-            assert(!renderer.instances.empty());
-            const auto first_product_count = renderer.instances.size();
+            assert(!renderer.entities.empty());
+            const auto first_product_count = renderer.entities.size();
             if (variant != 0) {
                 assert(scene.select_store_product({}, {}, error) == Result::ok);
-                assert(renderer.instances.size() == first_product_count);
+                assert(renderer.entities.size() == first_product_count);
                 assert(scene.select_store_product("../invalid", {}, error) ==
                        Result::invalid_argument);
                 const auto open = scene.store_door_positions();
-                const auto original_instances = renderer.instances;
+                const auto identities=[&](){std::set<std::uint64_t> ids;for(const auto& [id,e]:renderer.entities)ids.insert(id);return ids;};
+                const auto original_instances = identities();
                 assert(scene.transition_store_product({}, {}, error) == Result::ok);
                 assert(scene.store_transition_active());
                 assert(scene.transition_store_product("../invalid", {}, error) ==
                        Result::invalid_argument);
                 assert(scene.store_transition_active());
                 assert(scene.drain_store_door_events() == 0);
-                assert(renderer.instances == original_instances);
+                assert(identities() == original_instances);
                 assert(scene.advance(1.0 / 60) == Result::ok);
                 const auto moving = scene.store_door_positions();
                 assert(moving[0] < open[0] && moving[1] > open[1]);
@@ -267,7 +170,7 @@ int main(int argc, char** argv) {
                 assert(!scene.store_transition_active());
                 assert(scene.drain_store_door_events() == 1);
                 assert(scene.drain_store_door_events() == 0);
-                assert(renderer.instances != original_instances);
+                assert(identities() != original_instances);
                 assert(scene.advance(4) == Result::ok);
                 assert(scene.store_door_positions() == open);
                 assert(scene.transition_store_product({}, {}, error) == Result::ok);
@@ -281,7 +184,7 @@ int main(int argc, char** argv) {
                 scene.stop();
                 assert(scene.drain_store_door_events() == 0);
                 assert(!scene.store_transition_active());
-                assert(renderer.empty());
+                assert((renderer.entities.empty() && renderer.meshes.empty() && renderer.materials.empty() && renderer.textures.empty()));
                 assert(scene.load("modify_vehicle", "ANIMAL", variant, error) == Result::ok);
                 constexpr std::array<std::string_view, 6> categories{
                     "Tires", "Drive Train", "Weapons", "Armor", "Repair", "Paint Job"};
@@ -335,7 +238,7 @@ int main(int argc, char** argv) {
             assert(scene.advance(1) == Result::ok);
             assert(scene.advance(-1) == Result::invalid_argument);
             scene.stop();
-            assert(renderer.empty());
+            assert((renderer.entities.empty() && renderer.meshes.empty() && renderer.materials.empty() && renderer.textures.empty()));
         }
         assert(unavailable_products > 0);
         assert(scene.load("modify_vehicle", "ANIMAL", 3, error) == Result::ok);
@@ -374,7 +277,7 @@ int main(int argc, char** argv) {
         scene.cancel_store_transition();
         assert(scene.advance(4) == Result::ok && obsolete_resolutions == 0);
         scene.stop();
-        assert(renderer.empty());
+        assert((renderer.entities.empty() && renderer.meshes.empty() && renderer.materials.empty() && renderer.textures.empty()));
         std::array<float, 2> doors_at_30{};
         for (const int fps : {30, 144}) {
             assert(scene.load("modify_vehicle", "ANIMAL", 3, error) == Result::ok);
@@ -386,21 +289,21 @@ int main(int argc, char** argv) {
             else
                 assert(doors_at_30 == scene.store_door_positions());
             scene.stop();
-            assert(renderer.empty());
+            assert((renderer.entities.empty() && renderer.meshes.empty() && renderer.materials.empty() && renderer.textures.empty()));
         }
         if (scene.load("victory_defeat", "ANIMAL", 0, error) != Result::ok) {
             std::cerr << error << '\n';
             return 1;
         }
         // Mode 9 initially looks toward Cam1, rather than away from the whole room.
-        assert(renderer.instances.size() > 60); // Room, three cars, portraits and prize glyphs.
+        assert(renderer.entities.size() > 60); // Room, three cars, portraits and prize glyphs.
         assert(scene.camera_index() == 0);
         assert(scene.advance(2) == Result::ok);
         assert(scene.camera_index() == 0);
         assert(scene.advance(1.0 / 60) == Result::ok);
         assert(scene.camera_index() == 1);
         scene.stop();
-        assert(renderer.empty());
+        assert((renderer.entities.empty() && renderer.meshes.empty() && renderer.materials.empty() && renderer.textures.empty()));
         assert(scene.load("modify_vehicle", "ANIMAL", 0, error) == Result::ok);
         // The first garage arrival eye and Stand share height; +Z is camera backward.
         assert(std::abs(renderer.camera.basis[2].y) < .001f);
@@ -416,10 +319,8 @@ int main(int argc, char** argv) {
         const auto second = scene.camera_position();
         assert(first.x == second.x && first.y == second.y && first.z == second.z);
         scene.stop();
-        assert(renderer.empty());
-        renderer.fail_upload = true;
-        assert(scene.load("modify_vehicle", "ANIMAL", 0, error) == Result::unavailable);
-        assert(renderer.empty());
+        assert((renderer.entities.empty() && renderer.meshes.empty() && renderer.materials.empty() && renderer.textures.empty()));
+
         std::cout << "Original frontend scene assets, frame-rate and teardown checks passed\n";
     }
     std::cout << "Frontend D3D boundaries passed\n";

@@ -26,6 +26,7 @@ struct EnhancedQuality {
 struct GraphicsSettings {
     GraphicsPipeline pipeline{GraphicsPipeline::original};
     EnhancedQuality enhanced;
+    bool tree_shader{true}; // Independent of Enhanced quality presets.
     int monitor{}, width{960}, height{540};
     WindowMode window_mode{WindowMode::windowed};
     bool vsync{true};

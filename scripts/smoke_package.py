@@ -31,7 +31,7 @@ def main():
                     ignore=shutil.ignore_patterns('*.exe', '*.dll', 'config.local.json'))
     def run(name, binary, cwd, arguments, expected=None, engine_args=None, headless=True):
         log = base / (name + '.log')
-        command = [str(binary), '--quit-after', '12' if headless else '60', '--log-file', str(log)]
+        command = [str(binary), '--audio-driver', 'Dummy', '--quit-after', '12' if headless else '60', '--log-file', str(log)]
         if headless:
             command.append('--headless')
         command += (engine_args or []) + arguments

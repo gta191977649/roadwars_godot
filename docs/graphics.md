@@ -21,6 +21,36 @@ eight nearby local lights. Performance disables fog and bloom. Editing shadows,
 lights, fog, light shafts or bloom updates the displayed preset to Custom when the values differ
 from all three presets.
 
+The Bloom setting controls HDR highlights in races, the garage, all six shop views
+and the results room. Each circuit has its own highlight threshold, intensity and
+blur distribution. Frozen Valley reserves a tight halo for bright glints. City
+Assault and Underground admit dimmer lamps, and Venom Beach spreads bright sunset
+highlights over a wider area. High increases the authored intensity by 40%.
+Race bloom retains HDR highlights up to 12 and distributes more energy into wider
+blur levels so lamps and sunlight have a visible halo beyond their source pixels.
+The garage and podium sky textures supply exterior radiance through the original
+openings. The frame, concrete and floor stay in shade while the display lights
+model the car and products. Off also removes the garage skylight halo. HUD and menu text render after the 3D pass.
+
+LIGHT SHAFTS controls screen-space God Rays in Enhanced. The radial integration
+uses the main camera's depth texture, including vegetation cutouts, and the same
+sun colour and energy as each track's directional light. Warm sunsets have stronger
+amber rays; snow retains cold white light and clear daylight uses a restrained halo.
+Diffuse-sky tracks (City Assault, Coliseum and Underground) have no solar rays.
+Off disables the pass, Medium uses 40 samples and High uses 64. Clouds, the painted
+skyline aperture and opaque source occlusion attenuate the rays. The effect fades
+at the screen edge and is absent behind the camera; off-screen geometry cannot
+cast screen-space shafts. Transparent materials without depth writes cannot mask
+them. Camera rays are excluded from water reflection layers.
+
+The main garage uses this same shader and quality control with its warm exterior
+spotlight. A local source mask projects the original skylight opening and grille
+onto their sill plane, and scene depth blocks rays in front of that plane. Sampling
+is concentrated on the projected opening so its thin screen footprint remains
+smooth. This also supports the garage source above the camera's image, while
+all sampled occluders still come from the visible scene. The former box volume,
+authored streak functions and skylight-specific bloom pass have been removed.
+
 DISPLAY SETTINGS opens the shared monitor, resolution, window mode, VSync, frame
 limit, rendering API, AA and internal scale controls. Back returns to the style
 page. Window changes require confirmation within 15 seconds. Simulation timing
@@ -53,13 +83,150 @@ debug buffers. Use the track sliders and colour pickers for live edits, then
 Debug view selection is transient. The regular Graphics page still saves the
 player's preferred pipeline through its Escape confirmation.
 
+Enhanced road materials pick up a short red reflection from the active brake-lamp meshes on nearby cars. The reflected highlight follows the viewing angle and surface roughness.
+
+### Enhanced sunlight
+
+Sun-facing views use a bright white solar core, an angular aureole and a wider
+colour-filtered glare veil. The veil reaches foreground silhouettes while the
+scene retains its directional shadows. It follows the same sun direction as the
+sky disk and lighting. Glare uses linear HDR radiance before tone mapping and
+bloom; overall exposure is unchanged. Both Forward+ and Compatibility draw it.
+Camera glare stays out of water mirror captures; the reflected sky retains the sun.
+
+Each track retains its own atmosphere. Venom Beach has the strongest amber sunset;
+Badlands uses dry copper-gold light. Jackknife, Mystic Canyon and Sidewinder have
+warmer, broader halos. Mountain Run and RWA Speedway use a smaller daylight halo.
+Dark Forest retains subdued green-grey shade, and Frozen Valley uses cold white
+glare with blue ambient shadows. City Assault, Coliseum and Underground keep
+diffuse lighting without an added visible sun disk.
+
+The visible solar disk is sampled across its actual angular footprint. Geometry,
+the painted skyline and clouds limit glare through the native material depth samples. An opaque blocker closes the veil immediately. Sun Glare and Sun Shafts
+remain independent debug controls. Per-track `glare_energy` and `glare_radius`
+control intensity and angular spread. Saved track overrides retain precedence
+over shipped defaults. Original rendering retains its original sky and materials.
+
+Sun shafts integrate a restrained scattering aperture around that disk, so a
+nearby ridge hiding the centre no longer switches off light from adjacent sky.
+The emitting radius uses `0.65 * glare_radius`; the previous oversized fan and
+procedural angular stripes are removed. Geometry and its depth mask supply the
+soft ray shapes. Scattering fades more quickly away from the sun and nearly
+vanishes when the source leaves the frame. Soft radiance shoulders limit both
+airlight and the broad glare halo, preserving foreground detail with high-energy
+profiles while retaining a bright solar core. Fully covering the aperture still
+removes the effect. The 40/64 sample budgets and existing native ShaderMaterial
+pass remain; no additional renderer, viewport or batch is introduced. Local
+garage and station apertures keep their separate response.
+Compatibility display-encodes low-radiance solar light and applies an additional
+display shoulder for its 8-bit additive target.
+
+Forward+ evaluates the smooth directional scattering integral on a cached native
+Godot PlaneMesh at roughly eight-pixel spacing, then interpolates that field.
+Scene geometry, depth, the solar core, glare and UI remain at native resolution;
+the 40/64 integration sample counts are preserved. No extra world render,
+viewport, texture or draw pass is added. The grid is rebuilt only on viewport
+resize, and shaft toggles reuse cached field/glare meshes. Compatibility retains
+its fragment path because its vertex stage does not expose the scene depth.
+Local garage and station apertures retain their existing full-resolution path.
+
+`solar_atmosphere_test.gd` captures normal and sun-facing views, checks the
+authored profile, visible-sun coverage, broad glare, opaque occlusion and Original
+comparison, then reports GPU timing and checks host RID teardown. Its optical
+probe moves above canyon walls after the real ground-level capture so a sun
+already hidden by terrain is not mistaken for a missing effect.
+
+### Enhanced vegetation
+
+The Enhanced page exposes **Tree Shader: Off / On**, enabled by default. It is
+independent of Performance, Balanced and Cinematic. Preset changes retain the
+switch, and restoring Enhanced defaults enables it. Existing preferences without
+`tree_shader` default to On. Edits use the same draft/apply/discard flow as the
+other graphics options. Off restores the previous Enhanced foliage response;
+the Original pipeline and Original comparison view retain their original materials.
+
+Identified stock tree cards, crossed palms, shrubs, forest strips and cacti keep
+their original geometry, diffuse artwork and alpha contours. A rough, two-sided
+leaf response adds a pigment-filtered transmission lobe when light reaches the
+back of the canopy. Sun shadows, cloud shadows, overhead cover and local-light
+attenuation also affect transmission. Whole-tree atlases use canopy height and
+pigment to limit the response of trunks; cacti use a much weaker response.
+The mixed `xtree6` atlas contains livestock and guardrails as well as a tree.
+Only its billboard tree parts and foliage UV island receive the new treatment.
+Ground grass textures, other billboards and fences are excluded.
+
+A slow world-space breeze varies between plants. Mesh height supplies the root
+anchor and bend weights in a separate UV2 stream, preserving original vertex
+colours and UVs. Crossed vegetation also has a small leaf flutter. Bounds include
+the maximum displacement, and shadow passes use the same deformation. The
+interpolated race clock freezes the wind while paused. The implementation draws
+on the user's Emerson Rowland 2024 CC0 shader reference without requiring its
+authored RGB wind/leaf markers; frost, recolouring and emission are not enabled.
+
+`tree_shader_test.gd` checks stock coverage, root weights, the GPU wind clock,
+live switching, presets, Original comparison, scene reload and RID teardown.
+Pass `--capture-output=<directory>` for isolated front/back lighting comparisons
+using an original plant. `tree_shader_settings_test.gd` checks save/reload and
+migration of preferences missing the new key, and can capture the Enhanced menu.
+Run these in an isolated project made with `scripts/stage_godot_validation.py`.
+
+### Enhanced race water
+
+Six outdoor water surfaces across five stock tracks use a dedicated optical shader.
+The original meshes define the boundaries. Each water body has its own scattering
+colour, absorption length, roughness and wave response. Wind patches modulate
+longer world-space swells with a low-amplitude ripple layer. A distance field built from the exterior mesh edges locates the banks across rotated UVs and adjacent tiles. Nearby opaque terrain supplies the wet-edge colour. Opaque scene colour and depth supply refraction,
+depth absorption and contact foam. Visible horizontal water uses a half-resolution mirrored scene camera on all presets.
+Shallow water transmits the refracted bed colour. Where submerged geometry ends, a procedural sediment shelf follows the mapped banks, with optical depth scaled by the track absorption length. The mirrored scene uses angle-dependent weighting, roughness filtering and highlight compression. The nearest visible water level sets the reflection plane. Other elevations and the
+cascade use screen-space reflections on Balanced and Cinematic, and sky on Performance. Water follows the interpolated race clock. Visible tires intersecting a horizontal water triangle emit speed-scaled spray and expanding wake crests, which decay after the car stops or leaves the water. Badlands adds aerated falling ribbons and a broken foam line where the curtain enters its pool.
+
+| Stock track | Surface treatment |
+| --- | --- |
+| Badlands | `xxWater` canyon pools retain green pigment under warm light. `xxWatfall` has separate downhill motion and softer highlights on the existing translucent cascade. |
+| City Assault | Low-amplitude, broad highlights on the dark `WaterSq` waterfront. |
+| Jackknife | The grey-green `WaterBeach` ribbon uses its mesh outline to place shallow water and drifting, broken foam. The blue `Water` surface above the tunnel keeps its underwater lighting shader. Under the sea tunnel, broad, slowly moving pools of light follow the refracted sun direction across the original asphalt and edge strips. The original water footprint clips the light near the portals, and steel arches interrupt it in the central span. Pale-blue daylight lifts the surrounding glass, steel and road. The Light Shafts setting controls softly widening columns of sunlight in the tunnel volume. Local wave convergence fades each shaft independently and modulates the light reaching the road. Opaque scene depth stops their contribution at the car and road. The underside gently grades from deep blue at grazing angles to pale aqua overhead, with a diffuse solar halo. |
+| Mystic Canyon | Broad, slow ripples on the teal `WatDes` beneath the canyon. |
+| Sidewinder | Smaller, rougher ripples on `xxWater` alongside the stone embankment. |
+| Coliseum, Dark Forest, Frozen Valley, Mountain Run, RWA Speedway, Underground, Venom Beach | No separate liquid surface identified in the stock world mesh and texture survey. Frozen Valley's ice bridge keeps its ice material. |
+
+For Jackknife's sea tunnel, upward views use flowing procedural caustic filaments
+instead of the enlarged painted tile and crossed-wave brightness grid. Warped
+surface normals support the refracted solar highlight. Reference attribution and
+CC BY-NC-SA 3.0 terms are in `docs/agent/evidence/underwater_shader_reference.md`.
+Increased filtered
+transmission reveals moving light pools on the road, while narrower, stronger
+underwater shafts preserve dark gaps. The underside and beam animation follow the
+race clock and pause with it. See `docs/agent/evidence/underwater_transmission.md`.
+
+The tunnel water also has geometric swell: Godot refines its original footprint
+once into a cached ArrayMesh, then the vertex shader displaces three oblique waves
+with analytic normals. Shoreline displacement tapers to zero against the glass.
+Original retains the source mesh. No mesh is rebuilt during animation.
+
+The same refracted caustic field lights vehicle bodies and wheels. Four vertex
+samples approximate diffuse road bounce using the actual road height stored in
+the native cover texture's spare channel. This adds no lights or drawing passes;
+it is an approximation rather than full global illumination. Paint, metallic and
+roughness affect its response. Sunlight continues to reach cars with Light Shafts
+disabled, and all water/car light animation freezes with the race clock.
+
+The water shader is project-authored. Distance fading and grazing-angle reflections
+draw on the [Boujie Water Shader](https://github.com/Chrisknyfe/boujie_water_shader)
+reference. `water_surface_test.gd` exercises material coverage, presets, frozen
+and advancing race time, scene reload and the in-race Original view.
+
 ### Enhanced VFX
 
 Enhanced uses the simulation's original emission events, positions, lifetimes and colours.
 Each smoke volume widens over its lifetime, rises into the local airflow and loses optical density.
 Dust keeps the original contact colour and spreads closer to the ground. Soot rises higher.
 Forward+ samples the original weapon atlas for coloured energy, sparks and impact shells.
-Fire has a tapered, turbulent core, and nitrous uses a blue exhaust lobe oriented along its emitted velocity.
+Engine damage emits short, curling amber flames across the hood. Airflow bends the
+tips backwards as speed increases. Charcoal smoke expands above the hot gas, and a
+single local light follows its glowing base. Weapon fire retains its own tapered core.
+Nitrous projects a continuous jet rearward from the original rear mount. A short
+cyan-white core grades into a turbulent blue edge. The boost timer drives ignition,
+flow and cutoff, and a small blue light reaches nearby surfaces.
 Headlamps and transient combat lights illuminate the particles. Asphalt,
 aggregate and the Frozen Valley ice road use separate roughness responses across compacted and loose ground. On Forward+, Frozen Valley has deeper blue-grey mist in the valley floor and Dark Forest
 has shallow, patchy mist in its low ground. The remaining ten tracks use distance haze alone.
@@ -71,9 +238,8 @@ sheets, with two or four projected headlights respectively. These lights use the
 of the indexed islands in each original headlamp mesh. Their projection and radial
 coronas have independent switches. Track flare meshes render their original materials. Static track illumination follows the lamps painted into the installed artwork.
 
-A 128-texel GPU history stores one visibility value per active corona and one for the
-sun. It samples resolved opaque depth after the opaque pass. The transparent pass
-consumes the history directly. Half-resolution clouds integrate a three-dimensional density field through a finite layer.
+Each native corona and solar ShaderMaterial samples the scene depth directly.
+There is no separate visibility-history compute pass or texture. Half-resolution clouds integrate a three-dimensional density field through a finite layer.
 Balanced takes six samples and Cinematic takes twelve. An authored horizon in each
 panorama's original UV space masks clouds, solar disk and glare behind the painted
 scenery. The sky-aperture debug switch displays this mask. Cloud shadows use a
@@ -90,9 +256,9 @@ Balanced keeps four combat lights and Cinematic eight. Weather is visual
 only. The original painted panorama supplies the background.
 
 Expand **Enhanced VFX** in the race debug overlay for live comparison, effect controls
-and per-track save/reload. The **GPU timing** checkbox displays the visibility compute
-pass. Other effects share the engine's sky, opaque and transparency passes. Pass the
-Godot argument `--gpu-profile` before `--` to print the engine's pass timings.
+and per-track save/reload. Profiling reads native Godot viewport CPU/GPU timings.
+Effects use the engine's sky, opaque and transparency passes; no application-owned
+visibility compute pass or custom draw-submission backend remains.
 
 The real-track fixture `atmosphere_route_test.gd` takes the capture directory as
 its last user argument. It renders both presets from a fixed simulation seed, saves
@@ -164,6 +330,85 @@ Enhanced captures.
 
 ## Enhanced tunnel and Garage lighting
 
+Underground's `statceil.bmp` station roof is glazed only in Enhanced. The original
+texture separates the translucent panes from opaque mullions, with an alpha depth
+prepass retaining frame occlusion. Other subway ceilings remain solid. The exterior
+sky and scenery are the actual scene behind the roof, rather than a replacement image.
+The panes have a milk-blue frosted finish, `.72` opacity and `.94` roughness, with
+mip-filtered scene transmission softening exterior detail while leaving mullions opaque.
+
+`StationSkylight` precomputes each pitched roof's height and pane transmission from
+its original triangles and UVs. Exterior geometry is tested along the existing sun
+direction, and the versioned `user://station_skylight/` cache includes roof, texture,
+occluder geometry and solar direction hashes. This aperture admits existing directional
+and ambient lighting into the room. No extra lamp or shadow-light pool is introduced.
+
+Depth-clipped world-space God Rays follow the same aperture and sun direction. Only
+the nearest station volume within 80 units is active, with 16 integration steps on
+Balanced and 24 on Cinematic; Low disables the rays. The scattering strength is `.055`
+after the beam-definition review. A five-tap aperture filter keeps a narrow soft edge,
+while a smooth contrast curve suppresses dim grille-edge leakage and preserves the
+separation between beams. Opaque scene occlusion is retained. Bloom settings are
+unchanged. Glass transmission
+continues to work with the ray effect disabled.
+
+`station_skylight_test.gd` compares glass against an opaque reference and rays against
+the disabled effect, verifies frame/pane masks and opaque-object depth clipping, checks
+the one-volume budget, and exercises cached reloads, three restarts and Original
+pipeline isolation. Pass an absolute capture directory as its final user argument.
+
+Underground, Badlands, Coliseum, Mountain Run, RWA Speedway, Sidewinder and Venom
+Beach attach direct light to the original glow-card fixture positions. The light,
+shadow and existing fixture artwork share that anchor. Explicit painted bulb tiles
+provide a fallback where no original glow card exists. No additional ceiling lamp
+models are generated. Balanced keeps two nearby fixture lights and Cinematic three;
+their inverse-square falloff matches the cached direct component.
+
+Covered road regions also have a cached diffuse-only ambient volume. Its samples are
+not emitters: they create no direct pool, specular highlight or shadow. Two nearby
+ambient samples interpolate rather than add, so the sampling grid cannot become a
+pattern of point lights. The other two lookup slots retain the original fixture
+lighting. The roof mask tapers the ambient volume at openings. These seven tracks use
+cache revision `b16`, invalidating the previous grid-light bake; other tracks retain
+their existing cache revision.
+
+Station floor and painted wall panels use restrained detail normals, high roughness
+and low exposed-metal coverage. Concrete ceilings remain matte. Material highlights
+come from the actual nearby fixture lights and moving headlights. The anonymous
+ambient volume has no reflection lobe.
+Below-floor probes are relocated into the road's air space to prevent solid-ground
+occlusion from blacking out the low corridor.
+
+Cars and the train atlas receive a smaller share of the legacy road-art visibility lift.
+Diffuse ambient fill keeps wall and ceiling detail readable. Underground limits bloom intensity,
+spread and HDR bleed so paint, chrome and guardrails retain their colour. In covered
+track regions, the oversized original flare cards are suppressed while the original
+fixture artwork remains visible. Outdoor flare cards keep their original treatment.
+
+The animated Underground trains attach a pair of warm cab lamps to each leading end.
+The attachment follows the original cab atlas UVs and existing animated mesh transform.
+Coronas use the shared depth-occlusion pass, and projected lights use the existing
+distance-ranked headlight pool rather than allocating another shadow-light pool. Their
+native light response supplies live highlights on road, walls and passing vehicles.
+`train_lighting_test.gd` checks projected-light and corona image differences, animation
+attachment, three restart cycles and teardown. No train simulation behavior is changed.
+
+`underground_lighting_test.gd` checks four surveyed station views, the baked-only
+fallback, warm colour balance, surface profiles and the live-light budget. Run with
+`--race "--race-track=Underground" --race-ai=0 --interior-profile --expect-improved`
+and an absolute capture directory as the last user argument. Add `--original` to
+check that the Original pipeline creates no interior rig. First entry computes the
+bake; subsequent entries restore the same versioned cache. This is an authored
+Enhanced treatment, not a claim about the original renderer.
+
+`tunnel_audit_test.gd` surveys covered receiving triangles across the selected course,
+prioritizes tunnel materials, and captures up to eight separated views with pixel
+readability measurements. Pass an absolute output directory as its last argument.
+`--verify-fixtures` additionally rejects generated fixture meshes and independently
+checks visible spotlight positions against the original glow-card mesh UV centres.
+The twelve stock tracks were surveyed; this is a static-view rendering audit, not a
+claim that an automated camera drove every part of each circuit.
+
 Enhanced builds its interior lighting from the player's installed track and room meshes. Track
 fixtures follow the UV locations of lamps painted into the original wall and ceiling textures.
 Each source has a local visibility field and a single diffuse
@@ -172,14 +417,42 @@ moving shadows and material highlights. The direct component fades between the s
 and the baked field when the camera moves. The roof mask attenuates outdoor sun and skylight
 independently of these fixtures.
 
-Each character's Garage is baked around its vehicle stand. The six stores use their own room
-geometry, display anchor, fixture positions and key/fill/rim setup. The paint booth uses a
-near-neutral key. Tires use a lower, raking key to bring out the tread. The rotating vehicle,
-store products and moving doors receive light at their current positions and are excluded
-from the static reflection capture. A room owns its lighting during display, including when
-stores have been preloaded. Balanced uses up to two live Garage spots and six tunnel spots.
-Cinematic allows four and ten respectively and enables Garage screen-space ambient occlusion
-on Forward+.
+Each Garage and store has a live lighting rig. Spotlights illuminate the vehicle stand and
+the actual lamp positions recovered from the original halo quads. The lamp lenses, shadows
+and room reflections follow the active room. The paint counter uses a neutral inspection
+light. The main stand key grazes the body and casts a pool on the floor. A vehicle-only
+fill and cool rim shape the windows, wheel arches and roof without lifting the walls.
+Both backends integrate the scattered point light through a small sphere around each
+fixture, clipped to scene depth. In the main Garage, a shadowed exterior spot aims
+through the roof at the stand. The original skylight triangles and grille alpha
+define the source mask for the shared screen-space God Rays pass. Both renderers
+use scene depth to occlude the opening; the ray pattern follows its actual grille.
+Use the interior lighting harness with `--sunshaft` to capture the same view with
+the full effect, direct light alone, and the exterior light switched off.
+With Enhanced glow enabled, visible sunset highlights in the main garage skylight
+bleed a few pixels onto the surrounding roof edge.
+The Enhanced room shader suppresses the old halo cards. Room surfaces retain the
+original diffuse artwork, including the floor pattern and its painted wear.
+Eleven original atlas layouts select material responses for the metal service floor,
+rough mineral walls/posts, coated panels, polished lift piston, trusses, mesh and
+equipment. Fine normals and roughness variation come directly from the original
+diffuse texture; the live pass uses no replacement finish textures or procedural
+steel/wear patterns. Metallic coverage and roughness distinguish the piston from
+the coated lift base, the cage from the equipment panels, and the rough wall from
+the service floor. Normal-variance filtering reduces sparkling in small highlights.
+Room fixtures have separate coated housings, bare metal rims and luminous lenses.
+Their bodies sit beside opaque original wall/ceiling triangles and connect through
+short brackets and backplates; halo sprite centres are not treated as mechanical
+mounting points. Main-garage key, fill, rim and fixture lights use warm colours,
+with a warm ambient/reflection fill. A sparse 96-particle dust volume drifts slowly
+through the light. It is camera-only, has soft fading edges, and introduces no
+replacement room textures or global fog. Shop colour-inspection lighting remains
+separate from the main garage atmosphere.
+On the display cabinet, only the recessed backplate compresses the painted hotspot
+into a matte charcoal finish. The frame and grilles retain their metal response.
+The three display spots aim at the selected part on its own render layer. A short-range
+warm lamp lights the recess, while softer room fixtures pick out the cylindrical housing.
+The original sky, signage, vehicle finishes and frontend UI use their own materials.
 
 Tunnel spots begin blending into the baked field over 14 world units at the selection boundary.
 Their selection radius is 84 units on Balanced and 116 on Cinematic. Each lamp retains its own
@@ -216,16 +489,29 @@ on Frozen Valley. `--ground-baseline` also accepts an earlier binary. On RWA Spe
 `--ground-motion` checks sixteen forward camera positions against an unshadowed reference
 in a sunlit road region to detect moving self-shadow patterns.
 
-The first visit computes the local bake. Later visits read it from the versioned
+The first visit to a track computes its tunnel lighting bake. Later visits read it from the versioned
 `user://interior_lighting/` cache. Changes to the source geometry, texture contents,
-room placement or bake version select a new cache entry. The original game data is read-only.
+fixture placement or bake version select a new cache entry. The original game data is read-only.
 
 The rendered regression fixture accepts an absolute output directory as its final argument.
-Add `--range` to check the spotlight handoff. Combine `--ground` and `--vehicle-pass` for a fixed-camera ground-layer comparison and a tire-contact check.
+Add `--workshop` to compare live room lighting, disabled lights and disabled air scattering. Add `--range` to check the tunnel spotlight handoff. Combine `--ground` and `--vehicle-pass` for a fixed-camera ground-layer comparison and a tire-contact check.
 Add `--clip` for a tunnel camera pass or rotating Garage preview, `--vehicle-pass` for a shot
 following the player model beneath the Dark Forest lights, `--timing` for warmed GPU
 frame timings, or `--characters` to visit the twelve character stands. The Garage UI smoke
 fixture accepts `--enhanced` to exercise purchases, paint changes and re-entry in this style.
+
+## Art-directed surface normals
+
+Enhanced applies material-specific relief on the racing surface and verges of all twelve stock tracks. The catalog selects by full texture ID, then applies a track-specific strength and optional surface overrides. Sand, snow and ice use distinct slopes. Stone joints, wood grain and pressed metal use the original UV frame. The course wear mask softens grain on the racing line and strengthens it toward the shoulder. Dark Forest's RdDrk retains its compacted-soil profile, and Badlands' ValFlor retains its soil scan at strength 0.32.
+
+Open **Material Lab** from **Enhanced Graphics** in the ImGui race debug interface.
+All lab widgets and the PNG browser are ImGui; only the 3D preview uses Godot SubViewport. Choose an original texture ID and compare Original, Flat (Enhanced lighting with zero relief), Archived, Procedural, Scanned and Authored. The sphere and ground preview use a separate viewport with a rotating light. The race shows changes under its own lighting. Closing the lab restores the previous view and discards unsaved edits. **Save approved profile** writes a per-texture override to user://material_lab/approved.cfg. The shipped catalog is res://material_lab/manifest.cfg. Exact IDs include the track to distinguish reused basenames. A new world ID may be registered in the user manifest's [materials] section and loaded on the next course entry. Unknown IDs default to flat. Vehicle body and wheel atlas regions retain their separate finishes.
+
+The PNG picker accepts an existing OpenGL tangent-space normal. Choose Archived first to install a comparison under user://material_lab/archived/<original texture path without extension>.png. This mode cannot be saved as a production source. In Authored mode, saving a profile stores a content-addressed copy of the selected map. Missing sources are reported in the lab and yield flat normals. Decals and signage do not receive procedural detail by filename heuristics.
+
+The offline generator requires NumPy and Pillow. Run **python scripts/material_normals.py build/normal-study --material gravel --width 0.8 --feature-size 0.068 --height-amplitude 0.006 --frequency 1 --seed 71603**. Width, feature diameter and amplitude use metres; the lab displays amplitude in millimetres. The generator uses periodic material-specific height fields with wrapped differences and takes no diffuse input. Separate seeds and wavelengths produce two detail bands. Slopes scale with amplitude and tiling. The shader samples linear RG, reconstructs Z and renormalizes before reoriented normal blending. World XZ follows the ground across mesh boundaries. UV surfaces use Godot SurfaceTool's MikkTSpace frame with per-corner handedness. Mipmaps, anisotropic filtering, normal-variance roughening and a shorter fade for the micro layer control motion shimmer.
+
+The shared scans use OpenGL normals from Poly Haven. Brown Mud Dry by Rob Tuytel spans 1.3 m. Gravel Floor, photographed by Matterfield and processed by Jenelle van Heerden, spans 2.3 m. The bundled 512-pixel tiles are downsampled and renormalized. Both are CC0. [Brown Mud Dry](https://polyhaven.com/a/brown_mud_dry) / [Gravel Floor](https://polyhaven.com/a/gravel_floor) / [Asset license](https://polyhaven.com/license)
 
 ## Enhanced vehicle finishes
 
@@ -237,6 +523,13 @@ vehicle presentation. Rim faces, sidewalls and the two tread strips are shaded s
 on the stock wheel atlas. The tread slope follows the spinning UVs and fades at subpixel
 scale. Slicks use their original smooth contact surface.
 
+Enhanced Forward+ traces visible scene colour against the depth buffer for race and
+garage vehicles. Windows have the clearest reflection, lamp covers receive a softer
+accent, and enamel reflects a blurred trace at grazing angles. The glass, lens and
+enamel blend weights peak at 17.5%, 4.3% and 2%. Rubber, grilles and matte trim
+receive zero screen reflection. Screen edges and distant cars fade to the original
+surface shading.
+
 ## Original frontend presentation (2026-10-24)
 
 Graphics now uses the original options background, title/body bitmap fonts at native size, vertically centered rows and selection panel. Available editable rows display left/right arrow glyphs even when the modern host supplies only the current value. Selected labels, values and arrows use the original red-to-yellow gradient; unavailable rows stay gray. Hit testing uses the same native font height and row spacing. Implementation/debug API status text is omitted from the page.
@@ -244,3 +537,21 @@ Graphics now uses the original options background, title/body bitmap fonts at na
 The save question overlays the existing options and reuses `FrontendCustom`'s original dialog assets, button positions, small font and green YES/NO focus color, exactly as the Garage adapter does. Default focus is NO; Left/Right and pointer hit testing select the buttons. Failed saves retain the draft and show the error. Original graphics hardware rows remain modern backend adaptations; this presentation correction does not claim new binary findings or original-runtime equivalence.
 
 Validation: portable graphics menu tests cover draft editing, display timeout, save confirmation, ESC cancellation, NO/discard and YES/save-and-leave. `python scripts/test_graphics.py --assets` exercises native Vulkan/OpenGL, quality, chrome, both style pages, the shared display submenu and the original save-question overlay, restoring the user's graphics preferences afterward.
+
+## Native presentation ownership
+
+Original and Enhanced use the same Godot scene/resource ownership boundary. Geometry,
+LOD display selection, Camera3D clipping, native occluders, mesh nodes and UI nodes all
+belong to the Godot layer. Gameplay visibility remains independent of camera culling.
+World and game UI presentation do not allocate rendering RIDs or submit custom draw batches.
+The user-authorized ImGui debug layer has a separate, platform-only canvas submission path.
+Coronas and solar effects sample native scene depth through ShaderMaterial; the old
+visibility-history compute compositor and its separate GPU timing control are removed.
+
+Frontend and HUD image records contain semantic rectangles, atlas regions, gradients and
+rotation, realized by persistent TextureRect/AtlasTexture nodes. Debug windows, graphs and
+markers use restored ImGui, with no Godot Control widgets. The dedicated platform adapter
+owns retained Node2D canvas commands and the font texture: an explicit diagnostic exception.
+NativeCanvas, CanvasDrawList, ServerRenderer and PresentationResources remain deleted.
+SceneState stores retained host values; native realization helpers are private. No game UI
+path creates a new mesh from submitted triangles each frame.

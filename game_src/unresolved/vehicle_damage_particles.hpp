@@ -13,6 +13,7 @@ class VehicleDamageParticles {
     std::span<const ParticleRenderState> particles() const { return particles_; }
     std::span<const std::uint32_t> draw_order() const { return order_; }
     bool fire_material(std::size_t slot) const { return particles_.at(slot).remaining_life >= .7f; }
+    float emission_damage(std::size_t slot) const { return emission_damage_.at(slot); }
     bool enabled() const { return enabled_; }
     Result atlas_frame(std::size_t slot, std::uint32_t& frame) const;
     static std::array<Vec3, 3> triangle() {
@@ -21,6 +22,7 @@ class VehicleDamageParticles {
 
   private:
     std::array<ParticleRenderState, 40> particles_{};
+    std::array<float, 40> emission_damage_{};
     std::array<float, 40> animation_{};
     std::array<bool, 40> animation_known_{};
     std::array<Vec3, 40> base_rgb_{};

@@ -1,7 +1,7 @@
 #include "platform/godot/extension/graphics_settings_adapter.hpp"
 #include "game_src/core/graphics_settings.hpp"
 #include "game_src/unresolved/resource_store.hpp"
-#include "platform/godot/rendering/server_renderer.hpp"
+#include "platform/godot/rendering/godot_scene_presentation.hpp"
 #include <algorithm>
 #include <godot_cpp/classes/config_file.hpp>
 #include <godot_cpp/classes/dir_access.hpp>
@@ -70,6 +70,7 @@ void encode(godot::Ref<godot::ConfigFile>& config, const GraphicsSettings& s) {
     SAVE(enhanced.fog);
     SAVE(enhanced.glow);
     SAVE(enhanced.shafts);
+    SAVE(tree_shader);
 #undef SAVE
 #undef SAVE_ENUM
     config->set_value("graphics", "version", 1);
@@ -112,6 +113,7 @@ GraphicsSettings decode(const godot::Ref<godot::ConfigFile>& config, GraphicsSet
     READ(enhanced.glow);
     s.enhanced.shafts = s.enhanced.fog;
     READ(enhanced.shafts);
+    READ(tree_shader);
 #undef READ
 #undef READ_ENUM
     return s;
@@ -143,7 +145,7 @@ bool valid_config_types(const godot::Ref<godot::ConfigFile>& config, godot::Stri
     return true;
 }
 } // namespace
-GraphicsSettingsAdapter::GraphicsSettingsAdapter(std::function<ServerRenderer*()> renderer,
+GraphicsSettingsAdapter::GraphicsSettingsAdapter(std::function<GodotScenePresentation*()> renderer,
                                                  godot::Window* window)
     : renderer_(std::move(renderer)), window_(window) {
     auto* display = godot::DisplayServer::get_singleton();

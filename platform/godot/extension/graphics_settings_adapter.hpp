@@ -5,11 +5,11 @@
 #include <godot_cpp/variant/string.hpp>
 
 namespace roadwars {
-class ServerRenderer;
+class GodotScenePresentation;
 class ResourceStore;
 class GraphicsSettingsAdapter final : public GraphicsSettingsHost {
   public:
-    explicit GraphicsSettingsAdapter(std::function<ServerRenderer*()> renderer,
+    explicit GraphicsSettingsAdapter(std::function<GodotScenePresentation*()> renderer,
                                      godot::Window* window);
     GraphicsCapabilities capabilities() const override;
     GraphicsSettings current_settings() const override;
@@ -28,7 +28,7 @@ class GraphicsSettingsAdapter final : public GraphicsSettingsHost {
 
   private:
     bool probe(RenderingBackend);
-    std::function<ServerRenderer*()> renderer_;
+    std::function<GodotScenePresentation*()> renderer_;
     godot::Window* window_; // Borrowed bootstrap window.
     GraphicsSettings settings_, defaults_;
     RenderingBackend saved_backend_{RenderingBackend::automatic};

@@ -37,7 +37,7 @@ def main():
     if not version.startswith('4.7.2.'):
         raise ValueError('Godot 4.7.2 required, found ' + version)
     imported = subprocess.run(
-        [str(executable), '--headless', '--path', str(project), '--editor', '--import', '--quit'],
+        [str(executable), '--headless', '--audio-driver', 'Dummy', '--path', str(project), '--editor', '--import', '--quit'],
         **options)
     print(imported.stdout, imported.stderr)
     import_output = imported.stdout + '\n' + imported.stderr
@@ -46,7 +46,7 @@ def main():
     script = 'chrome_assets_smoke_test.gd' if args.assets else 'chrome_smoke_test.gd'
     profile = ['--game-dir=' + str(game_directory())] if args.assets else ['--diagnostic']
     result = subprocess.run(
-        [str(executable), '--log-file', str(log_path), '--path', str(project),
+        [str(executable), '--log-file', str(log_path), '--audio-driver', 'Dummy', '--path', str(project),
          '--script', 'res://' + script, '--', '--no-debug-overlay'] + profile,
         **options)
     log = log_path.read_text(encoding='utf-8', errors='replace') if log_path.is_file() else ''

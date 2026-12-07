@@ -1,3 +1,4 @@
+#include "platform/godot/presentation/visual_geometry.hpp"
 #include "game_src/unresolved/chimney_particles.hpp"
 #include <cassert>
 #include <cmath>
@@ -23,7 +24,7 @@ int main() {
     assert(pool.advance(.51f, {0, 0, 1}, {}, random) == Result::ok && draws == 2);
     // Existing smoke and newly emitted smoke both advance in this call.
     assert(pool.draw_order()[0] == 1 && pool.particles()[0].position.y == .52f);
-    assert(std::abs(pool.triangles()[0][0].x - (-.625f - .75f * .52f)) < .00001f);
+    assert(std::abs(particle_geometry(pool.shapes()[0])[0].x - (-.625f - .75f * .52f)) < .00001f);
     assert(pool.advance(3, {}, {}, random) == Result::ok && pool.draw_order().empty());
     assert(pool.advance(-1, {}, {}, random) == Result::invalid_argument);
 }

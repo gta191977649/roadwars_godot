@@ -6,6 +6,7 @@ import runpy
 import shutil
 import subprocess
 import sys
+from godot_engine_patch import apply_patch, patch_digest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -32,10 +33,9 @@ def main():
         run(['git', 'fetch', '--depth', '1', 'origin', commit], source)
         run(['git', 'checkout', '--detach', 'FETCH_HEAD'], source)
     actual = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=source, text=True).strip()
-    changes = subprocess.check_output(['git', 'status', '--porcelain', '--untracked-files=no'],
-                                      cwd=source, text=True).strip()
-    if actual != commit or changes:
+    if actual != commit:
         raise ValueError('Engine source must be clean and match the locked commit: ' + commit)
+    apply_patch(source)
     profile = ROOT / 'platform/godot/template_size.py'
     settings = runpy.run_path(str(profile))
     options = [key + '=' + ('yes' if value else 'no') if isinstance(value, bool)
@@ -56,6 +56,7 @@ def main():
     compiler = environment['CXX']
     metadata = {
         'engine_commit': commit,
+        'engine_patch_sha256': patch_digest(),
         'profile_sha256': hashlib.sha256(profile.read_bytes()).hexdigest(),
         'template_sha256': hashlib.sha256(output.read_bytes()).hexdigest(),
         'template_bytes': output.stat().st_size,

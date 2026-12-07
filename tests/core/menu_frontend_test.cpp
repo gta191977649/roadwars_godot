@@ -1,3 +1,7 @@
+#include "tests/core/ui_layout.hpp"
+#include "platform/godot/presentation/frontend_canvas.hpp"
+#include "platform/godot/presentation/scene_state.hpp"
+#include "platform/godot/presentation/frontend_presentation.hpp"
 #include "game_src/unresolved/menu_frontend.hpp"
 #include "game_src/unresolved/title_attract.hpp"
 #include "game_src/unresolved/season_rules.hpp"
@@ -13,58 +17,7 @@
 
 using namespace roadwars;
 namespace {
-class TestRenderer final : public Renderer {
-  public:
-    std::uint64_t next{1};
-    std::size_t textures{};
-    std::size_t materials{}, meshes{}, instances{};
-    std::vector<HudQuad> frame;
-    MeshHandle upload_mesh(std::span<const Vec3>, std::span<const std::uint32_t>) override {
-        return {};
-    }
-    MeshHandle upload_surface(std::span<const Vec3>, std::span<const std::array<float, 2>>,
-                              std::span<const std::uint32_t>, MaterialHandle, std::span<const Vec3>,
-                              std::span<const std::array<float, 4>>) override {
-        ++meshes;
-        return {next++};
-    }
-    MaterialHandle create_material(TextureHandle, const MaterialSettings&) override {
-        ++materials;
-        return {next++};
-    }
-    void destroy_material(MaterialHandle) override {
-        assert(materials);
-        --materials;
-    }
-    InstanceHandle create_instance(MeshHandle mesh) override {
-        assert(mesh.value);
-        ++instances;
-        return {next++};
-    }
-    Result update_instance(InstanceHandle, const Transform&) override { return Result::ok; }
-    void destroy_instance(InstanceHandle) override {
-        assert(instances);
-        --instances;
-    }
-    void destroy_mesh(MeshHandle) override {
-        assert(meshes);
-        --meshes;
-    }
-    void update_camera(const Transform&, float) override {}
-    TextureHandle upload_texture(std::uint32_t, std::uint32_t,
-                                 std::span<const std::byte>) override {
-        ++textures;
-        return {next++};
-    }
-    void destroy_texture(TextureHandle) override {
-        assert(textures);
-        --textures;
-    }
-    Result draw_hud(std::span<const HudQuad> q) override {
-        frame.assign(q.begin(), q.end());
-        return Result::ok;
-    }
-};
+using TestRenderer = SceneState;
 std::vector<std::byte> bmp() {
     constexpr int width = 512, height = 2, stride = 1536;
     std::vector<std::byte> b(54 + stride * height);
@@ -189,7 +142,7 @@ void sound_options_tests() {
         "PLAYMUSICFROMCD=0\nUSE3DSOUNDHARDWARE=1\nSOUNDCHANNELS=20\n";
     ResourceStore resources(reader);
     TestRenderer renderer;
-    MenuFrontend menu(resources, renderer);
+    MenuFrontend menu(resources, make_frontend_presentation(resources, renderer));
     menu.set_sound_options_host(&host);
     std::string error;
     assert(menu.start(error, "sound") == Result::ok);
@@ -222,7 +175,7 @@ void sound_options_tests() {
     SoundOptions loaded;
     assert(load_sound_options(resources, loaded) == Result::ok &&
            std::abs(loaded.effects - host.saved.effects) < 1e-6);
-    MenuFrontend reopened(resources, renderer);
+    MenuFrontend reopened(resources, make_frontend_presentation(resources, renderer));
     assert(reopened.start(error, "sound") == Result::ok);
     assert(reopened.option_rows()[2].selected == 16);
     FrontendInput pointer;
@@ -242,7 +195,7 @@ void startup_timing_tests() {
     MemoryReader reader;
     ResourceStore resources(reader);
     TestRenderer one_renderer, many_renderer;
-    MenuFrontend one(resources, one_renderer), many(resources, many_renderer);
+    MenuFrontend one(resources, make_frontend_presentation(resources, one_renderer)), many(resources, make_frontend_presentation(resources, many_renderer));
     std::string error;
     assert(one.start(error, "intro") == Result::ok);
     assert(many.start(error, "intro") == Result::ok);
@@ -256,7 +209,7 @@ void startup_timing_tests() {
     assert(std::abs(one.screen_time() - .65) < 1e-6);
     assert(std::abs(one.screen_time() - many.screen_time()) < 1e-8);
     // Even a stalled host must present black before the attract loading intro.
-    assert(one.commands().back().colors[0][3] == 1);
+    assert(ui_colors(frontend_images(one.commands()).back())[0][3] == 1);
     assert(!one.loading_intro_complete());
     one.release_loading_black();
     advance_checked(one, .3f);
@@ -305,7 +258,7 @@ void input_animation_tests() {
     MemoryReader reader;
     ResourceStore resources(reader);
     TestRenderer one_renderer, many_renderer;
-    MenuFrontend one(resources, one_renderer), many(resources, many_renderer);
+    MenuFrontend one(resources, make_frontend_presentation(resources, one_renderer)), many(resources, make_frontend_presentation(resources, many_renderer));
     std::string error;
     assert(one.start(error, "main_menu") == Result::ok);
     assert(many.start(error, "main_menu") == Result::ok);
@@ -378,12 +331,12 @@ void malformed_config_tests() {
         ResourceStore resources(reader);
         TestRenderer renderer;
         {
-            MenuFrontend menu(resources, renderer);
+            MenuFrontend menu(resources, make_frontend_presentation(resources, renderer));
             std::string error;
             assert(menu.start(error, "main_menu") == Result::invalid_argument);
             assert(!error.empty());
         }
-        assert(renderer.textures == 0);
+        assert(renderer.textures.empty());
     }
     // A present malformed encoded config must not select a valid plaintext fallback.
     MemoryReader reader;
@@ -395,7 +348,7 @@ void malformed_config_tests() {
     reader.overrides[path] = valid;
     ResourceStore resources(reader);
     TestRenderer renderer;
-    MenuFrontend menu(resources, renderer);
+    MenuFrontend menu(resources, make_frontend_presentation(resources, renderer));
     std::string error;
     assert(menu.start(error, "main_menu") == Result::invalid_argument);
 }
@@ -434,7 +387,7 @@ void graphics_menu_tests() {
     ResourceStore resources(reader);
     TestRenderer renderer;
     GraphicsHost host;
-    MenuFrontend menu(resources, renderer, &host);
+    MenuFrontend menu(resources, make_frontend_presentation(resources, renderer), &host);
     std::string error;
     assert(menu.start(error, "graphics") == Result::ok);
     assert(menu.option_rows()[0].values[0] == "ORIGINAL (ACTIVE)");
@@ -461,7 +414,7 @@ void graphics_menu_tests() {
         advance_checked(menu, 0, input);
         advance_checked(menu, 0);
     };
-    FrontendCanvas measure(resources, renderer);
+    GodotFrontendCanvas measure(resources, renderer);
     assert(measure.load(error) == Result::ok);
     const int step = measure.font_height(FrontendFont::body) + 5;
     FrontendInput pointer;
@@ -471,6 +424,9 @@ void graphics_menu_tests() {
     advance_checked(menu, 0, pointer);
     advance_checked(menu, 0);
     assert(menu.option_rows()[0].values[0] == "ENHANCED");
+    press("tree_shader", true);
+    assert(menu.option_rows()[1].values[0] == "BALANCED");
+    assert(host.live.tree_shader); // Draft edits do not reach the live renderer.
     const auto key = [&](FrontendInput input) {
         advance_checked(menu, 0, input);
         advance_checked(menu, 0);
@@ -499,6 +455,8 @@ void graphics_menu_tests() {
     reopen();
     press("page", true);
     press("preset", true);
+    press("tree_shader", true);
+    assert(menu.option_rows()[1].values[0] == "CINEMATIC");
     press("shafts", true);
     assert(menu.option_rows()[1].values[0] == "CUSTOM");
     press("fog", true);
@@ -506,7 +464,7 @@ void graphics_menu_tests() {
     press("back");
     yes();
     assert(host.saved.pipeline == GraphicsPipeline::enhanced && host.saved.enhanced.fog == 0 &&
-           host.saved.enhanced.shafts == 0 && host.saved.enhanced.glow == 2);
+           host.saved.enhanced.shafts == 0 && host.saved.enhanced.glow == 2 && !host.saved.tree_shader);
     reopen();
     assert(menu.option_rows()[0].values[0] == "ENHANCED (ACTIVE)");
     press("page", true);
@@ -550,9 +508,25 @@ void graphics_menu_tests() {
     yes();
     assert(host.saved.backend == RenderingBackend::opengl);
     reopen();
+    press("page", true);
+    press("preset", true);
+    press("back");
+    yes();
+    assert(!host.saved.tree_shader); // Presets retain the independent switch.
+    reopen();
+    press("defaults");
+    escape();
+    key({.accept = true}); // Discard restoring defaults.
+    assert(!host.saved.tree_shader);
+    reopen();
+    press("defaults");
+    escape();
+    yes();
+    assert(host.saved.tree_shader);
+    reopen();
     press("restart");
     assert(host.restarts == 1 && menu.quit_requested());
-    MenuFrontend unavailable(resources, renderer);
+    MenuFrontend unavailable(resources, make_frontend_presentation(resources, renderer));
     assert(unavailable.start(error, "graphics") == Result::ok);
     assert(unavailable.option_rows().front().id == "unavailable");
     assert(!unavailable.option_rows().front().available);
@@ -562,14 +536,14 @@ void restart_lifetime_test() {
     ResourceStore resources(reader);
     TestRenderer renderer;
     {
-        MenuFrontend menu(resources, renderer);
+        MenuFrontend menu(resources, make_frontend_presentation(resources, renderer));
         std::string error;
         assert(menu.start(error, "main_menu") == Result::ok);
-        const auto initial_textures = renderer.textures;
+        const auto initial_textures = renderer.textures.size();
         assert(menu.start(error, "main_menu") == Result::ok);
-        assert(renderer.textures == initial_textures);
+        assert(renderer.textures.size() == initial_textures);
     }
-    assert(renderer.textures == 0 && renderer.frame.empty());
+    assert(renderer.textures.empty() && renderer.ui.empty());
 }
 } // namespace
 void season_list_tests() {
@@ -610,7 +584,7 @@ void season_list_tests() {
             MemoryReader::config(0, page, true, {});
     ResourceStore store(reader);
     TestRenderer renderer;
-    MenuFrontend menu(store, renderer);
+    MenuFrontend menu(store, make_frontend_presentation(store, renderer));
     menu.set_season_profile_host(&host);
     std::string error;
     assert(menu.start(error, "main_menu") == Result::ok);
@@ -673,12 +647,12 @@ void season_list_tests() {
     press(accept);
     assert(menu.screen() == "load_season" && host.reads == 1);
     assert(menu.action() == "season_load_error:MALFORMED PROFILE");
-    const auto error_quads = renderer.frame.size();
+    const auto error_quads = renderer.ui.size();
     press(up);
     assert(host.reads == 1 && menu.action() == "season_load_error:MALFORMED PROFILE");
     press(accept); // Dismiss the error; do not retry or leave the list.
     assert(menu.screen() == "load_season" && host.reads == 1 && menu.action().empty());
-    assert(renderer.frame.size() < error_quads);
+    assert(renderer.ui.size() < error_quads);
     press(accept); // A deliberate second activation retries the selected profile.
     assert(host.reads == 2 && menu.action() == "season_load_error:MALFORMED PROFILE");
     press(back);
@@ -692,7 +666,7 @@ void assertion_notice_test() {
     MemoryReader reader;
     ResourceStore resources(reader);
     TestRenderer renderer;
-    MenuFrontend menu(resources, renderer);
+    MenuFrontend menu(resources, make_frontend_presentation(resources, renderer));
     std::string error;
     assert(menu.start(error, "main_menu") == Result::ok);
     FrontendInput right, accept;
@@ -706,8 +680,8 @@ void assertion_notice_test() {
     press(right);
     press(accept);
     assert(menu.assertion_message() == "SEASON RACE");
-    assert(std::any_of(renderer.frame.begin(), renderer.frame.end(), [](const auto& quad) {
-        return quad.colors[0][3] == 1.f;
+    assert(std::any_of(renderer.ui.begin(), renderer.ui.end(), [](const auto& quad) {
+        return ui_colors(quad)[0][3] == 1.f;
     }));
     FrontendInput pointer;
     pointer.pointer_accept = true;
@@ -716,7 +690,7 @@ void assertion_notice_test() {
     press(pointer); // The previous rectangular assertion button is not a notice button.
     assert(menu.assertion_message() == "SEASON RACE");
     {
-        FrontendCanvas measurement(resources, renderer);
+        GodotFrontendCanvas measurement(resources, renderer);
         FrontendDialogLayout layout;
         assert(frontend_dialog_layout(measurement, true, layout) == Result::ok);
         pointer.pointer_x = static_cast<float>(layout.button_centers[0][0]);
@@ -755,7 +729,7 @@ void completed_season_input_test(ResourceReader& reader) {
            Result::ok);
     host.profile.completed_races = host.profile.total_races;
     TestRenderer renderer;
-    MenuFrontend menu(resources, renderer);
+    MenuFrontend menu(resources, make_frontend_presentation(resources, renderer));
     menu.set_season_profile_host(&host);
     assert(menu.start(error, "main_menu") == Result::ok);
     FrontendInput right, accept;
@@ -797,7 +771,7 @@ int main(int argc, char** argv) {
     ResourceStore resources(reader);
     TestRenderer renderer;
     {
-        MenuFrontend menu(resources, renderer);
+        MenuFrontend menu(resources, make_frontend_presentation(resources, renderer));
         std::string error;
         assert(menu.start(error, "main_menu") == Result::ok);
         assert(menu.selections().size() == 6 && menu.selected() == 0);
@@ -825,13 +799,13 @@ int main(int argc, char** argv) {
         assert(menu.preview("unknown", 0, "", error) == Result::not_found);
         assert(menu.preview("main_menu", 1, "", error) == Result::ok);
     }
-    assert(renderer.textures == 0 && renderer.frame.empty());
+    assert(renderer.textures.empty() && renderer.ui.empty());
     if (argc > 1) {
         DirectoryReader original(argv[1]);
         completed_season_input_test(original);
         ResourceStore store(original);
         assert(store.open() == Result::ok);
-        MenuFrontend menu(store, renderer);
+        MenuFrontend menu(store, make_frontend_presentation(store, renderer));
         std::string error;
         if (menu.start(error) != Result::ok) {
             std::cerr << error << '\n';
@@ -842,7 +816,7 @@ int main(int argc, char** argv) {
                menu.race_request().mode == FrontendRaceMode::attract);
         {
             TestRenderer split_renderer;
-            MenuFrontend split(store, split_renderer);
+            MenuFrontend split(store, make_frontend_presentation(store, split_renderer));
             assert(split.start(error) == Result::ok);
             for (int frame = 0; frame < 1860; ++frame)
                 advance_checked(split, 1.0 / 60);
@@ -891,7 +865,7 @@ int main(int argc, char** argv) {
         FrontendInput close;
         close.pointer_accept = true;
         {
-            FrontendCanvas measurement(store, renderer);
+            GodotFrontendCanvas measurement(store, renderer);
             FrontendDialogLayout layout;
             assert(frontend_dialog_layout(measurement, true, layout) == Result::ok);
             close.pointer_x = static_cast<float>(layout.button_centers[0][0]);
@@ -960,7 +934,8 @@ int main(int argc, char** argv) {
         assert(menu.garage_notice_pending() && !menu.garage_confirmation_pending());
         assert(menu.garage_session()->state().cash == 15000);
         const auto notice_time = menu.screen_time();
-        const std::vector<HudQuad> notice_commands(menu.commands().begin(), menu.commands().end());
+        const auto notice_layer = menu.commands();
+        const std::vector<UiImage> notice_commands(frontend_images(notice_layer).begin(), frontend_images(notice_layer).end());
         press(false, false, false, true);
         assert(menu.garage_notice_pending());
         advance_checked(menu, 0);
@@ -969,10 +944,10 @@ int main(int argc, char** argv) {
         outside.pointer_x = outside.pointer_y = 0;
         advance_checked(menu, 1, outside);
         assert(menu.garage_notice_pending() && menu.screen_time() == notice_time);
-        assert(menu.commands().size() == notice_commands.size());
+        assert(frontend_images(menu.commands()).size() == notice_commands.size());
         for (std::size_t i = 0; i < notice_commands.size(); ++i) {
-            assert(menu.commands()[i].positions == notice_commands[i].positions);
-            assert(menu.commands()[i].colors == notice_commands[i].colors);
+            assert(ui_positions(frontend_images(menu.commands())[i]) == ui_positions(notice_commands[i]));
+            assert(ui_colors(frontend_images(menu.commands())[i]) == ui_colors(notice_commands[i]));
         }
         press(true, false, false, false);
         assert(!menu.garage_notice_pending() && menu.garage_session()->state().cash == 15000);

@@ -22,7 +22,9 @@ try {
                 $Metadata = Get-Content -LiteralPath $TemplateMetadata -Raw | ConvertFrom-Json
                 $ProfileHash = (Get-FileHash -LiteralPath $Profile -Algorithm SHA256).Hash.ToLowerInvariant()
                 $BinaryHash = (Get-FileHash -LiteralPath $TemplateBinary -Algorithm SHA256).Hash.ToLowerInvariant()
+                $EnginePatchHash = (Get-FileHash -LiteralPath (Join-Path $PSScriptRoot 'scripts/godot_engine_patch.py') -Algorithm SHA256).Hash.ToLowerInvariant()
                 $TemplateCurrent = ($Metadata.engine_commit -eq $DependencyLock.godot_engine_commit -and
+                                    $Metadata.engine_patch_sha256 -eq $EnginePatchHash -and
                                     $Metadata.profile_sha256 -eq $ProfileHash -and
                                     $Metadata.template_sha256 -eq $BinaryHash)
             } catch {

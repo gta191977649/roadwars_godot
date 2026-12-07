@@ -1,4 +1,5 @@
-#include "game_src/unresolved/race_presentation.hpp"
+#include "platform/godot/presentation/scene_state.hpp"
+#include "platform/godot/presentation/race_presentation.hpp"
 #include <map>
 #include <filesystem>
 #include <fstream>
@@ -27,76 +28,7 @@ class Reader final : public ResourceReader {
         return file ? Result::ok : Result::invalid_argument;
     }
 };
-class Render final : public Renderer {
-  public:
-    struct Instance {
-        Transform pose;
-        bool visible{true};
-    };
-    std::map<std::uint64_t, Instance> instances;
-    std::map<std::uint64_t, std::vector<ParticleDrawState>> particles;
-    ParticleSystemHandle create_particles(std::uint32_t capacity, MaterialHandle, bool, bool) override {
-        const auto handle = next++;
-        particles[handle].resize(capacity);
-        return {handle};
-    }
-    Result update_particles(ParticleSystemHandle handle,
-                            std::span<const ParticleDrawState> states) override {
-        auto& pool = particles.at(handle.value);
-        require(pool.size() == states.size());
-        pool.assign(states.begin(), states.end());
-        return Result::ok;
-    }
-    void destroy_particles(ParticleSystemHandle handle) override { particles.erase(handle.value); }
-
-    std::size_t meshes{}, materials{}, textures{};
-    std::uint64_t next{1};
-    MeshHandle upload_mesh(std::span<const Vec3>, std::span<const std::uint32_t>) override {
-        ++meshes;
-        return {next++};
-    }
-    MeshHandle upload_surface(std::span<const Vec3> vertices, std::span<const std::array<float, 2>>,
-                              std::span<const std::uint32_t> indices, MaterialHandle,
-                              std::span<const Vec3>,
-                              std::span<const std::array<float, 4>>) override {
-        return upload_mesh(vertices, indices);
-    }
-    InstanceHandle create_instance(MeshHandle) override {
-        const auto id = next++;
-        instances[id] = {};
-        return {id};
-    }
-    Result update_instance(InstanceHandle id, const Transform& pose) override {
-        instances.at(id.value).pose = pose;
-        return Result::ok;
-    }
-    void set_instance_visible(InstanceHandle id, bool visible) override {
-        instances.at(id.value).visible = visible;
-    }
-    void destroy_instance(InstanceHandle id) override { require(instances.erase(id.value) == 1); }
-    void destroy_mesh(MeshHandle) override {
-        require(instances.empty());
-        --meshes;
-    }
-    void update_camera(const Transform&, float) override {}
-    TextureHandle upload_texture(std::uint32_t, std::uint32_t,
-                                 std::span<const std::byte>) override {
-        ++textures;
-        return {next++};
-    }
-    MaterialHandle create_material(TextureHandle, const MaterialSettings&) override {
-        ++materials;
-        return {next++};
-    }
-    void destroy_material(MaterialHandle) override {
-        require(meshes == 0);
-        --materials;
-    }
-    void destroy_texture(TextureHandle) override {
-        require(materials == 0);
-        --textures;
-    }
-};
+using Render = SceneState;
 } // namespace
 int main(int argc, char** argv) {
     Reader reader;
@@ -117,12 +49,12 @@ int main(int argc, char** argv) {
         std::string error;
         require(presentation.add_combat_visual(resources, mesh, "Fixture", id, error) ==
                 Result::ok);
-        require(renderer.instances.size() == 1 && !renderer.instances.begin()->second.visible);
+        require(renderer.entities.size() == 1 && !renderer.entities.begin()->second.visible);
         Transform pose;
         pose.origin = {10, 20, 30};
         pose.basis = {{{0, 0, -1}, {0, 1, 0}, {1, 0, 0}}};
         require(presentation.update_combat_visual(id, pose, true) == Result::ok);
-        const auto& instance = renderer.instances.begin()->second;
+        const auto& instance = renderer.entities.begin()->second;
         require(instance.visible && instance.pose.origin.x == 10 && instance.pose.origin.y == 23 &&
                 instance.pose.origin.z == 28);
         require(presentation.update_combat_visual(id, pose, false) == Result::ok);
@@ -131,8 +63,8 @@ int main(int argc, char** argv) {
         presentation.stop();
         presentation.stop();
     }
-    require(renderer.instances.empty() && renderer.meshes == 0 && renderer.materials == 0 &&
-            renderer.textures == 0);
+    require(renderer.entities.empty() && renderer.meshes.empty() && renderer.materials.empty() &&
+            renderer.textures.empty());
     if (argc == 2) {
         reader.root = argv[1];
         ResourceStore installed(reader);
@@ -157,13 +89,13 @@ int main(int argc, char** argv) {
         }
         active_presentation_counters = previous;
         require(counters[static_cast<std::size_t>(PresentationMetric::scratch_allocations)] == 0);
-        require(renderer.particles.size() == 2);
-        const auto& smaller = renderer.particles.begin()->second;
-        const auto& larger = renderer.particles.rbegin()->second;
+        require(renderer.particle_pools.size() == 2);
+        const auto& smaller = renderer.particle_pools.begin()->second.slots;
+        const auto& larger = renderer.particle_pools.rbegin()->second.slots;
         require(smaller[0].position.x == 1 && larger[0].position.x == 4);
         require(!smaller[1].active && !larger[1].active);
         presentation.stop();
-        require(renderer.particles.empty());
+        require(renderer.particle_pools.empty());
     }
 
 }

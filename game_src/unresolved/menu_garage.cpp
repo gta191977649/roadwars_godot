@@ -1,5 +1,5 @@
 #include "game_src/unresolved/frontend_dialog.hpp"
-#include "game_src/unresolved/frontend_scene.hpp"
+#include "game_src/interfaces/frontend_presentation.hpp"
 #include "game_src/unresolved/menu_frontend.hpp"
 #include <algorithm>
 #include <cmath>
@@ -197,7 +197,7 @@ Result MenuFrontend::commit_garage(GarageSelection selection, bool confirmed, st
         return result;
     if (!error.empty()) {
         garage_message_ = translate("Misc", error);
-        garage_modal_backdrop_.assign(canvas_.commands().begin(), canvas_.commands().end());
+        garage_modal_backdrop_ = canvas_.commands();
         error.clear();
     }
     if (changed)
@@ -221,7 +221,7 @@ Result MenuFrontend::advance_garage(double elapsed, const FrontendInput& input,
             return result;
         if (accept || (click && layout.hit(input.pointer_x, input.pointer_y) == 0)) {
             garage_message_.clear();
-            garage_modal_backdrop_.clear();
+            garage_modal_backdrop_.reset();
         }
         previous_ = input;
         return draw(error);
@@ -243,13 +243,13 @@ Result MenuFrontend::advance_garage(double elapsed, const FrontendInput& input,
         }
         const bool choose = accept || (click && dialog_hit);
         if (choose && !garage_confirm_yes_) {
-            garage_modal_backdrop_.clear();
+            garage_modal_backdrop_.reset();
             garage_pending_selection_.reset();
             garage_confirmations_.clear();
         } else if (choose && garage_confirm_yes_) {
             if (++garage_confirmation_index_ == garage_confirmations_.size()) {
                 const auto selection = *garage_pending_selection_;
-                garage_modal_backdrop_.clear();
+                garage_modal_backdrop_.reset();
                 garage_pending_selection_.reset();
                 garage_confirmations_.clear();
                 const auto result = commit_garage(selection, true, error);
@@ -391,8 +391,7 @@ Result MenuFrontend::advance_garage(double elapsed, const FrontendInput& input,
                 if (quote.affordable && !quote.confirmations.empty() &&
                     quote.action != GarageAction::unavailable &&
                     quote.action != GarageAction::installed) {
-                    garage_modal_backdrop_.assign(canvas_.commands().begin(),
-                                                  canvas_.commands().end());
+                    garage_modal_backdrop_ = canvas_.commands();
                     garage_pending_selection_ = garage_selection_;
                     garage_confirmations_ = std::move(quote.confirmations);
                     garage_confirmation_index_ = 0;

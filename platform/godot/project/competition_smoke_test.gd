@@ -59,6 +59,12 @@ func run_test() -> void:
     root.size = Vector2i(960, 540)
     host = ClassDB.instantiate("GameHost")
     root.add_child(host)
+    # This fixture compares frozen world pixels. Enhanced weather shaders use engine
+    # TIME even while simulation is paused; test the stable Original pipeline here.
+    # Apply in memory only, independent of the user's persisted graphics preferences.
+    if not require(host.graphics_test_apply({"pipeline": 0}, false), "Cannot select fixture pipeline"):
+        return
+    host.restart_smoke_scene()
     host.set_process(false)
     if not await pump(4):
         return
@@ -221,14 +227,25 @@ func run_test() -> void:
     if not await capture("pause_menu"):
         return
     if DisplayServer.get_name() != "headless":
+        # ImGui windows and the live timing graph can overlap this world region.
+        # Exclude the diagnostic layer while keeping exact world-pixel comparison.
+        var overlay: CanvasLayer = host.get_node("DebugOverlay")
+        overlay.hide()
+        await process_frame
         await RenderingServer.frame_post_draw
-        var frozen_pixels = root.get_texture().get_image().get_region(Rect2i(0, 350, 640, 130)).get_data()
+        var frozen_image = root.get_texture().get_image().get_region(Rect2i(0, 350, 640, 130))
+        var frozen_pixels = frozen_image.get_data()
         host.set_process(true)
         for frame in range(20):
             await process_frame
         host.set_process(false)
         await RenderingServer.frame_post_draw
-        var later_pixels = root.get_texture().get_image().get_region(Rect2i(0, 350, 640, 130)).get_data()
+        var later_image = root.get_texture().get_image().get_region(Rect2i(0, 350, 640, 130))
+        var later_pixels = later_image.get_data()
+        overlay.show()
+        if frozen_pixels != later_pixels:
+            frozen_image.save_png("res://../../../build/competition_pause_before.png")
+            later_image.save_png("res://../../../build/competition_pause_after.png")
         if not require(frozen_pixels == later_pixels, "Paused world pixels changed between frames"):
             return
     if not require(paused.get("paused", false), "Escape did not pause competition"):

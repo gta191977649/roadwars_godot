@@ -20,3 +20,11 @@ rendering_device/driver.macos="metal"
 rendering_device/driver.linuxbsd="vulkan"
 rendering_device/fallback_to_opengl3=false
 environment/defaults/default_clear_color=Color(0.035, 0.045, 0.065, 1)
+
+[shader_globals]
+trackview_clock={"type":"bool","value":false}
+trackview_seconds={"type":"float","value":0.0}
+water_mirror_height={"type":"float","value":0.0}
+tunnel_beam_source={"type":"vec3","value":Vector3(0,0,0)}
+tunnel_beam_seconds={"type":"float","value":0.0}
+foliage_seconds={"type":"float","value":0.0}

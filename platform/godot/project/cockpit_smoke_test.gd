@@ -65,7 +65,7 @@ func run_test():
         if not require((presentation.camera_hidden_instances > 0) == (view >= 2), "Target model visibility mask wrong"): return
         if not require(is_equal_approx(float(presentation.camera_near), .1 if view >= 2 else 1.0), "Camera near plane wrong"): return
         await capture("view_" + str(view))
-    # Both aliases must advance exactly once, ignoring OS key repeat.
+    # C cycles diagnostic views once, ignoring repeat. F1 selects the recovered native camera.
     key(KEY_C)
     if not await step(): return
     key(KEY_C, true, true)
@@ -75,7 +75,7 @@ func run_test():
     key(KEY_F1)
     key(KEY_F1, false)
     if not await step(): return
-    if not require(host.get_competition_state().camera_view == 1, "F1 alias failed"): return
+    if not require(host.get_competition_state().camera_view == 0 and host.get_competition_state().native_camera_mode == 0, "F1 native camera selection failed"): return
     host.set_camera_view_for_test(3)
     if not await step(): return
     for size in [Vector2i(960,720),Vector2i(1280,720),Vector2i(1280,800),Vector2i(1680,720),Vector2i(1920,540)]:
@@ -103,6 +103,19 @@ func run_test():
         key(KEY_F8)
         key(KEY_F8, false)
         if not await pump(): return
+    # Native race controls start collapsed; open the panel before operating Inspect.
+    if host.get_race_debug_inspect_position(0).x <= 0:
+        var disclosure := Vector2(21,79)*float(host.get_debug_dpi_scale())
+        for pressed in [true,false]:
+            var motion := InputEventMouseMotion.new()
+            motion.position = disclosure
+            root.push_input(motion)
+            var button := InputEventMouseButton.new()
+            button.position = disclosure
+            button.button_index = MOUSE_BUTTON_LEFT
+            button.pressed = pressed
+            root.push_input(button)
+            if not await pump(): return
     for target in [0, -1]:
         for row in [0, 2 if target == 0 else 1]:
             var position = host.get_race_debug_inspect_position(row)
@@ -156,7 +169,7 @@ func run_test():
     for frame in range(5): await process_frame
     host.set_process(false)
     if not require(not host.get_competition_state().paused, "Cockpit resume failed"): return
-    # Restart via the real pause menu, retaining cockpit mode.
+    # Restart resets the recovered native camera and releases the cockpit mask.
     key(KEY_ESCAPE)
     key(KEY_ESCAPE, false)
     host.set_process(true)
@@ -168,12 +181,15 @@ func run_test():
     key(KEY_ENTER, false)
     await create_timer(.1).timeout
     host.set_process(false)
-    if not require(host.get_competition_state().camera_view == 3 and not host.get_competition_state().paused and host.get_competition_state().time < 1, "Restart did not preserve cockpit mode"): return
+    var restart_state = host.get_competition_state()
+    print("COCKPIT_RESTART view=",restart_state.camera_view," paused=",restart_state.paused," time=",restart_state.time," action=",restart_state.pause_action," selection=",restart_state.get("pause_selection",-1))
+    if not require(restart_state.camera_view == 0 and not restart_state.paused and restart_state.time < 1 and host.get_presentation_state().camera_hidden_instances == 0, "Restart did not reset the native camera and cockpit masks"): return
     key(KEY_ESCAPE)
     key(KEY_ESCAPE, false)
     host.set_process(true)
     await create_timer(.4).timeout
-    for row in range(3):
+    # Fresh restarted race has no replay: the third row returns to the menu.
+    for row in range(2):
         key(KEY_DOWN)
         key(KEY_DOWN, false)
         await create_timer(.1).timeout

@@ -1,5 +1,5 @@
 #pragma once
-#include "game_src/unresolved/frontend_canvas.hpp"
+#include "game_src/interfaces/frontend_presentation.hpp"
 
 namespace roadwars {
 // Shared portable coordinates from 004afd70 and 004b090a, including integer midpoints.

@@ -1,3 +1,4 @@
+#include "platform/godot/presentation/visual_geometry.hpp"
 #include "game_src/unresolved/skid_marks.hpp"
 #include <cmath>
 #include <cstdlib>
@@ -9,8 +10,29 @@ void require(bool value) {
         std::exit(1);
     }
 }
+class PresentedSkidEmitter : public SkidMarkEmitter {
+  public:
+    Result configure(float scalar, float width) {
+        const auto result = SkidMarkEmitter::configure(scalar, width);
+        present();
+        return result;
+    }
+    Result advance(float delta, const TireParticleSource& source) {
+        const auto result = SkidMarkEmitter::advance(delta, source);
+        present();
+        return result;
+    }
+    void reset() { SkidMarkEmitter::reset(); present(); }
+    const auto& strips() const { return display_; }
+  private:
+    void present() {
+        for (std::size_t i = 0; i < display_.size(); ++i)
+            display_[i] = skid_geometry(SkidMarkEmitter::strips()[i], half_width());
+    }
+    std::array<RenderedSkidStrip, 5> display_;
+};
 int main() {
-    SkidMarkEmitter marks;
+    PresentedSkidEmitter marks;
     require(marks.configure(1, .25f) == Result::ok);
     TireParticleSource source;
     source.skid_enabled = true;

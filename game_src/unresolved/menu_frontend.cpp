@@ -2,8 +2,8 @@
 #include "game_src/unresolved/frontend_custom.hpp"
 #include "game_src/unresolved/frontend_dialog.hpp"
 #include "game_src/unresolved/frontend_localization.hpp"
-#include "game_src/unresolved/frontend_scene.hpp"
-#include "game_src/unresolved/frontend_video.hpp"
+#include "game_src/interfaces/frontend_presentation.hpp"
+
 #include "game_src/unresolved/frontend_notice.hpp"
 #include "game_src/unresolved/season_rules.hpp"
 #include <algorithm>
@@ -54,11 +54,11 @@ const FrontendScreenInfo* find_screen(std::string_view id) {
 }
 } // namespace
 std::span<const FrontendScreenInfo> MenuFrontend::screens() { return kScreens; }
-MenuFrontend::MenuFrontend(ResourceStore& resources, Renderer& renderer,
+MenuFrontend::MenuFrontend(ResourceStore& resources, std::unique_ptr<FrontendPresentation> presentation,
                            GraphicsSettingsHost* graphics)
-    : resources_(resources), renderer_(renderer), graphics_host_(graphics),
-      canvas_(resources, renderer) {}
-MenuFrontend::~MenuFrontend() { canvas_.release(video_frame_); }
+    : resources_(resources), presentation_(std::move(presentation)), graphics_host_(graphics),
+      canvas_(presentation_->canvas()) {}
+MenuFrontend::~MenuFrontend() = default;
 namespace {
 std::string backend_name(RenderingBackend backend) {
     switch (backend) {
@@ -151,6 +151,7 @@ void MenuFrontend::refresh_graphics_rows() {
             add("fog", "ATMOSPHERIC FOG", effects[q.fog]);
             add("shafts", "LIGHT SHAFTS", effects[q.shafts]);
             add("glow", "BLOOM", effects[q.glow]);
+            add("tree_shader", "TREE SHADER", v.tree_shader ? "ON" : "OFF");
         } else {
             constexpr std::array<const char*, 5> filter{
                 "LINEAR", "ANISOTROPIC 2X", "ANISOTROPIC 4X", "ANISOTROPIC 8X", "ANISOTROPIC 16X"};
@@ -255,6 +256,8 @@ void MenuFrontend::edit_graphics(std::string_view id, int dx) {
         cycle_value(v.car_detail, std::array{0, 1, 2}, dx);
     else if (id == "chrome_mapping")
         v.chrome_mapping = !v.chrome_mapping;
+    else if (id == "tree_shader")
+        v.tree_shader = !v.tree_shader;
 }
 Result MenuFrontend::advance_graphics(double elapsed, const FrontendInput& input,
                                       std::string& error) {
@@ -385,6 +388,7 @@ Result MenuFrontend::advance_graphics(double elapsed, const FrontendInput& input
                 v.fps_limit = defaults.fps_limit;
             } else if (v.pipeline == GraphicsPipeline::enhanced) {
                 v.enhanced = defaults.enhanced;
+                v.tree_shader = defaults.tree_shader;
             } else {
                 v.view_distance = defaults.view_distance;
                 v.effects = defaults.effects;
@@ -416,7 +420,7 @@ Result MenuFrontend::advance_graphics(double elapsed, const FrontendInput& input
     return draw(error);
 }
 const FrontendVideoAudio* MenuFrontend::video_audio() const {
-    return video_ ? &video_->audio() : nullptr;
+    return video_ ? video_->audio() : nullptr;
 }
 std::vector<std::string> MenuFrontend::take_sound_events() {
     std::vector<std::string> result;
@@ -463,7 +467,7 @@ Result MenuFrontend::start(std::string& error, std::string_view initial_screen) 
     garage_pending_selection_.reset();
     garage_pending_item_.reset();
     garage_message_.clear();
-    garage_modal_backdrop_.clear();
+    garage_modal_backdrop_.reset();
     for (auto& scene : prepared_garage_)
         scene.reset();
     return enter(initial_screen, error);
@@ -488,9 +492,9 @@ Result MenuFrontend::enter(std::string_view id, std::string& error) {
     }
     const bool modal = id == "dialog" || id == "pause";
     if (modal && !video_)
-        backdrop_.assign(canvas_.commands().begin(), canvas_.commands().end());
+        backdrop_ = canvas_.commands();
     else
-        backdrop_.clear();
+        backdrop_.reset();
     if (screen_ == "graphics" || screen_ == "sound" || screen_ == "game" || screen_ == "keyboard" ||
         screen_ == "joystick")
         option_values_[screen_] = custom_.rows;
@@ -514,19 +518,11 @@ Result MenuFrontend::enter(std::string_view id, std::string& error) {
     loading_fade_origin_ = 0;
     title_.clear();
     video_.reset();
-    video_index_ = -1;
-    canvas_.release(video_frame_);
     if (id == "publisher_1" || id == "publisher_2") {
-        std::vector<std::byte> bytes;
         const auto path = id == "publisher_1" ? "Screens/Publisher Intro/Avi1.avi"
                                               : "Screens/Publisher Intro/Avi2.avi";
-        auto result = resources_.read(path, bytes);
-        if (result != Result::ok) {
-            error = "Publisher video unavailable: " + std::string(path);
-            return result;
-        }
-        video_ = std::make_unique<FrontendVideo>();
-        if ((result = video_->open(bytes, error)) != Result::ok)
+        const auto result = presentation_->open_movie(path, video_, error);
+        if (result != Result::ok)
             return result;
         times_out_ = true;
         timeout_seconds_ = video_->duration();
@@ -745,7 +741,7 @@ Result MenuFrontend::enter(std::string_view id, std::string& error) {
         selected_ = 1;
     if (id == "modify_vehicle" || id == "victory" || id == "defeat") {
         if (!scene_)
-            scene_ = std::make_unique<FrontendScene>(resources_, renderer_);
+            scene_ = presentation_->create_scene();
         int scene_variant = 0;
         constexpr std::array<std::string_view, 6> variants{"tires", "drive_train", "weapons",
                                                            "armor", "repair",      "paint"};
@@ -1044,7 +1040,7 @@ void MenuFrontend::show_unimplemented_action() {
 Result MenuFrontend::advance_garage_loading(double elapsed, std::string& error) {
     time_ += elapsed;
     const auto load_scene = [&](int variant) {
-        auto scene = std::make_unique<FrontendScene>(resources_, renderer_);
+        auto scene = presentation_->create_scene();
         const auto result = scene->load("modify_vehicle", character_, variant, error);
         if (result != Result::ok)
             return result;
@@ -1236,9 +1232,9 @@ Result MenuFrontend::preview(std::string_view id, double seconds, std::string_vi
     }
     return draw(error);
 }
-Result MenuFrontend::show_pause(std::span<const HudQuad> backdrop, std::string& error,
+Result MenuFrontend::show_pause(FrontendLayerState backdrop, std::string& error,
                                 bool race_finished, bool replay_available, bool season) {
-    const std::vector<HudQuad> saved(backdrop.begin(), backdrop.end());
+    const auto saved = std::move(backdrop);
     auto result = start(error, "pause");
     if (result != Result::ok)
         return result;
@@ -1460,6 +1456,15 @@ Result MenuFrontend::advance(double elapsed, const FrontendInput& input, std::st
         else if (timed)
             step = std::min(step, std::max(0.0, timeout_seconds_ - time_));
         time_ += step;
+        bool movie_completed = false;
+        if (video_) {
+            const auto event = video_->advance_to(time_);
+            if (event.request_id != video_->request_id() || event.result != Result::ok) {
+                error = "Frontend movie request failed or returned a stale completion";
+                return event.result == Result::ok ? Result::invalid_argument : event.result;
+            }
+            movie_completed = event.completed;
+        }
         pulse_time_ += step;
         if (screen_ == "start_race_summary" || screen_ == "race_results" ||
             screen_ == "standings" || screen_ == "season_results")
@@ -1486,7 +1491,7 @@ Result MenuFrontend::advance(double elapsed, const FrontendInput& input, std::st
             auto result = enter(target, error);
             if (result != Result::ok)
                 return result;
-        } else if (timed && time_ + 1e-10 >= timeout_seconds_) {
+        } else if (timed && time_ + 1e-10 >= timeout_seconds_ && (!video_ || movie_completed)) {
             auto result = screen_ == "title" ? prepare_attract(error) : activate(error);
             if (result != Result::ok)
                 return result;
@@ -1501,7 +1506,7 @@ Result MenuFrontend::advance(double elapsed, const FrontendInput& input, std::st
 }
 Result MenuFrontend::draw_custom(std::string& error) {
     if (screen_ == "dialog" || screen_ == "pause") {
-        if (backdrop_.empty() && !live_pause_)
+        if (!backdrop_ && !live_pause_)
             canvas_.sprite("Screens/Background.bmp", {0, 0, 640, 480});
         else
             canvas_.append(backdrop_);
@@ -1586,29 +1591,13 @@ Result MenuFrontend::draw(std::string& error) {
     if (!info)
         return Result::unavailable;
     if (video_) {
-        const int index =
-            std::min(static_cast<int>(video_->frame_count()) - 1,
-                     static_cast<int>(time_ * video_->frame_count() / video_->duration()));
-        if (index != video_index_) {
-            Bitmap frame;
-            auto result = video_->frame_at(time_, frame);
-            if (result != Result::ok) {
-                error = "Publisher video frame decode failed";
-                return result;
-            }
-            const auto stride = static_cast<std::size_t>(frame.width) * 4;
-            for (std::size_t y = 0; y < frame.height / 2; ++y)
-                for (std::size_t x = 0; x < stride; ++x)
-                    std::swap(frame.rgba[y * stride + x],
-                              frame.rgba[(frame.height - 1 - y) * stride + x]);
-            canvas_.release(video_frame_);
-            if ((result = canvas_.bitmap(frame, video_frame_)) != Result::ok)
-                return result;
-            video_index_ = index;
-        }
         canvas_.rectangle({0, 0, 640, 480}, {0, 0, 0, 1});
-        canvas_.sprite(video_frame_, screen_ == "publisher_1" ? HudRect{0, 0, 640, 480}
-                                                              : HudRect{160, 120, 320, 240});
+        const auto result = canvas_.movie(*video_, time_, screen_ == "publisher_1"
+            ? HudRect{0, 0, 640, 480} : HudRect{160, 120, 320, 240});
+        if (result != Result::ok) {
+            error = "Publisher video presentation failed";
+            return result;
+        }
     } else if (screen_ == "intro" || screen_ == "title" || screen_ == "info") {
         canvas_.sprite(screen_ == "intro"  ? "Screens/Intro/Logo.bmp"
                        : screen_ == "info" ? "Screens/Info/Info.bmp"

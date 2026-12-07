@@ -1,4 +1,4 @@
-#include "platform/godot/rendering/server_renderer.hpp"
+#include "platform/godot/rendering/godot_scene_presentation.hpp"
 #include "game_src/unresolved/race_route.hpp"
 #include "game_src/unresolved/track_collision.hpp"
 #include "platform/godot/rendering/coordinate_conversion.hpp"
@@ -9,7 +9,7 @@
 #include <limits>
 
 namespace roadwars {
-void ServerRenderer::set_ground_course(const RaceRoute& route, const TrackCollision& terrain) {
+void GodotScenePresentation::set_ground_course(const RaceRoute& route, const TrackCollision& terrain) {
     if (ground_materials_.empty() || godot::DisplayServer::get_singleton()->get_name() == "headless")
         return;
     const auto render_position = [this](Vec3 p) { return original_coordinates_ ? original_to_godot(p) : p; };
@@ -43,7 +43,7 @@ void ServerRenderer::set_ground_course(const RaceRoute& route, const TrackCollis
     }
 }
 
-void ServerRenderer::bake_ground_course() {
+void GodotScenePresentation::bake_ground_course() {
     using namespace godot;
     if (ground_cells_.is_valid() || ground_segments_.empty()) return;
     const auto xz = [](Vector3 v) { return Vector2(v.x, v.z); };

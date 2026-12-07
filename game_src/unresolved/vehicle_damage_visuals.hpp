@@ -7,11 +7,6 @@
 #include <functional>
 #include <optional>
 namespace roadwars {
-// Body thresholds established by 0040f06f; selection by 004d3c2c.
-Result select_vehicle_body_lod(Vec3 object, Vec3 camera, int detail, std::size_t levels,
-                               std::size_t& selected);
-Result select_vehicle_tire_lod(Vec3 object, Vec3 camera, int detail, std::size_t levels,
-                               std::size_t& selected);
 struct VehicleDamageRect {
     std::int32_t left{}, top{}, right{}, bottom{};
 };
@@ -22,6 +17,8 @@ struct VehicleTextureMark {
 struct VehicleDeformation {
     Vec3 local_point{}, displacement{};
 };
+// Logical contact sample after recorded damage; does not build or mutate a mesh.
+Vec3 deformed_damage_position(Vec3, std::span<const VehicleDeformation>);
 struct VehiclePixelPairMark {
     std::uint32_t side{};
     std::int32_t type{}, x{}, y{};
@@ -42,7 +39,7 @@ struct VehicleDamageVisualContact {
     float heading_degrees{}, mass_kg{}, width{}, length{};
     bool invulnerable{}, disabled{}, receiver_front_guard{};
 };
-// Portable ownership of body meshes/paint mutation; original class name unresolved.
+// Decoded source assets and logical damage/paint/replay state; no display vertex buffers.
 class VehicleDamageVisuals {
   public:
     Result load(ResourceStore&, std::string_view vehicle, int paint_job, std::string& error);
@@ -85,7 +82,9 @@ class VehicleDamageVisuals {
     std::string_view texture_path() const { return texture_path_; }
     std::span<const VehicleTextureMark> marks() const { return marks_; }
     std::span<const VehicleDeformation> deformations() const { return deformations_; }
-    std::uint64_t revision() const { return revision_ + (paint_ ? paint_->revision : 0); }
+    std::uint64_t geometry_revision() const { return revision_; }
+    std::uint64_t paint_revision() const { return paint_ ? paint_->revision : 0; }
+    std::uint64_t revision() const { return geometry_revision() + paint_revision(); }
 
   private:
     void mark(std::optional<std::uint32_t>, Vec2 uv, ParticleRandom&);
@@ -93,7 +92,6 @@ class VehicleDamageVisuals {
     void rebuild_deformations();
     void apply_pixel_pair(std::uint32_t side, std::int32_t type, std::int32_t x, std::int32_t y);
     std::array<MeshObject, 4> body_{};
-    std::array<std::vector<std::vector<Vec3>>, 4> original_positions_;
     // Original terminal LOD is not among the four meshes deformed by collision damage.
     std::optional<MeshObject> terminal_body_;
     struct PaintState {

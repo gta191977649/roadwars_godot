@@ -1,11 +1,9 @@
 #include "platform/godot/extension/game_host.hpp"
-#include "platform/godot/rendering/canvas_draw_list.hpp"
 #include <godot_cpp/godot.hpp>
 
 namespace roadwars {
 void initialize(godot::ModuleInitializationLevel level) {
     if (level == godot::MODULE_INITIALIZATION_LEVEL_SCENE) {
-        godot::ClassDB::register_class<CanvasDrawList>();
         godot::ClassDB::register_class<OverlayLogger>();
         godot::ClassDB::register_class<GameHost>();
     }

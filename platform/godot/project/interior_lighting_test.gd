@@ -157,6 +157,115 @@ func check_lamp_range(world: Node3D, camera: Camera3D, draw_distance: float) -> 
     print("TUNNEL_RANGE samples=",energies)
     return energies[0] > 0 and energies[1] > 0 and energies[0] >= energies[1] and energies[1] > energies[2] and energies[3] == 0
 
+func response(a: Image, b: Image, region: Rect2) -> float:
+    var delta := 0.0
+    var count := 0
+    for y in range(int(region.position.y*a.get_height()),int(region.end.y*a.get_height()),2):
+        for x in range(int(region.position.x*a.get_width()),int(region.end.x*a.get_width()),2):
+            delta += absf(a.get_pixel(x,y).get_luminance()-b.get_pixel(x,y).get_luminance())
+            count += 1
+    return delta/maxi(count,1)
+
+func check_skylight(enhanced: bool) -> bool:
+    var sky: Node = host.find_child("ULSky",true,false)
+    if not sky: return false
+    var sky_meshes := sky.find_children("*","MeshInstance3D",true,false)
+    if sky_meshes.is_empty(): return false
+    var mat: Material = sky_meshes[0].get_active_material(0)
+    if mat.next_pass != null: return false
+    var environment: Environment = host.find_child("Environment",true,false).environment
+    if not enhanced: return not environment.glow_enabled
+    if not environment.glow_enabled or not await capture("sky-on"): return false
+    var on := root.get_texture().get_image()
+    environment.glow_enabled = false
+    var ok := await capture("sky-off")
+    var off := root.get_texture().get_image()
+    environment.glow_enabled = true
+    if not ok: return false
+    var roof := response(on,off,Rect2(.30,0.,.38,.065))
+    var car := response(on,off,Rect2(.36,.44,.32,.15))
+    print("SKYLIGHT_BLOOM roof=",roof," vehicle=",car)
+    # Shared Environment bloom also admits bright car/lamp highlights, especially
+    # in Compatibility. Check halo response without requiring the removed
+    # skylight-only pass to leave every other highlight untouched.
+    return roof > .0001 and car >= -.0005
+
+func check_sunshaft(rig: Node3D) -> bool:
+    var source := rig.get_node_or_null("Skylight/ExteriorSun") as SpotLight3D
+    var air := rig.get_node_or_null("Skylight/GodRays") as MeshInstance3D
+    if not source or not source.shadow_enabled or not air: return false
+    if not await capture("sun-on"): return false
+    var on := root.get_texture().get_image()
+    air.hide()
+    if not await capture("sun-clear"): return false
+    var clear := root.get_texture().get_image()
+    source.hide()
+    if not await capture("sun-off"): return false
+    var off := root.get_texture().get_image()
+    source.show()
+    air.show()
+    var beam := response(on,clear,Rect2(.33,.06,.40,.30))
+    var floor_light := response(clear,off,Rect2(.23,.66,.54,.07))
+    print("SKYLIGHT_SHAFT air=",beam," floor=",floor_light)
+    var vehicle_light := response(clear,off,Rect2(.36,.36,.21,.15))
+    print("SKYLIGHT_SHAFT vehicle=",vehicle_light)
+    return beam > .001 and maxf(floor_light,vehicle_light) > .001
+
+func check_workshop(rig: Node3D) -> bool:
+    var lamps: Array = rig.find_children("*", "SpotLight3D", false, false)
+    var fixtures: Array = rig.fixtures
+    if lamps.size() < 4 or fixtures.is_empty(): return false
+    if rig.has_node("WorkshopAir"): return false
+    var sheets := {}
+    for mesh in rig.get_parent().find_children("*", "MeshInstance3D", true, false):
+        if not mesh.is_visible_in_tree() or not mesh.mesh or not mesh.mesh.get_surface_count(): continue
+        var mat = mesh.get_active_material(0)
+        if mat is ShaderMaterial and "uniform int room_material_kind" in mat.shader.code:
+            var tex: Texture2D = mat.get_shader_parameter("diffuse_map")
+            if not tex or not tex.get_image().has_mipmaps(): return false
+            var kind: int = mat.get_shader_parameter("room_material_kind")
+            if kind <= 0: return false
+            sheets[kind] = true
+    if sheets.size() < 5: return false
+    print("WORKSHOP_LIVE lights=",lamps.size()," fixtures=",fixtures.size()," sheets=",sheets.keys())
+    for lamp in fixtures:
+        if not lamp.shadow_enabled: return false
+    if not await capture("live-on"): return false
+    var lit := root.get_texture().get_image()
+    for lamp in lamps: lamp.hide()
+    if not await capture("live-off"): return false
+    var unlit := root.get_texture().get_image()
+    for lamp in lamps: lamp.show()
+    for lamp in rig.stand_lights: lamp.hide()
+    if not await capture("stand-off"): return false
+    var stand_off := root.get_texture().get_image()
+    for lamp in rig.stand_lights: lamp.show()
+    for lamp in fixtures: lamp.get_node("ScatteredLight").hide()
+    if not await capture("air-off"): return false
+    var clear := root.get_texture().get_image()
+    var light_delta := 0.0
+    var air_delta := 0.0
+    var samples := 0
+    for y in range(lit.get_height()/5,lit.get_height()*7/10,4):
+        for x in range(lit.get_width()/3,lit.get_width()*9/10,4):
+            var value := lit.get_pixel(x,y).get_luminance()
+            light_delta += absf(value-unlit.get_pixel(x,y).get_luminance())
+            air_delta += absf(value-clear.get_pixel(x,y).get_luminance())
+            samples += 1
+    var vehicle := response(lit,stand_off,Rect2(.36,.44,.32,.15))
+    var wall := response(lit,stand_off,Rect2(.78,.19,.15,.14))
+    # The view includes the back-wall fixture. Exclude the car and moving UI
+    # when measuring its small, localized contribution.
+    var around_lens := response(lit,clear,Rect2(.34,.19,.05,.095))
+    var away_from_lens := response(lit,clear,Rect2(.78,.19,.15,.14))
+    print("WORKSHOP_RESPONSE lights=",light_delta/samples," air=",air_delta/samples,
+        " vehicle_key=",vehicle," wall_spill=",wall," lens_air=",around_lens,
+        " wall_air=",away_from_lens)
+    if light_delta/samples < .012 or vehicle < .04 or vehicle < wall*2.: return false
+    if around_lens < .001 or away_from_lens > .003: return false
+    for lamp in fixtures: lamp.get_node("ScatteredLight").show()
+    return true
+
 func test() -> bool:
     var args := OS.get_cmdline_user_args()
     if args.is_empty():
@@ -165,6 +274,7 @@ func test() -> bool:
     if not out.is_absolute_path() or DirAccess.make_dir_recursive_absolute(out) != OK:
         return false
     var quality := 2 if "--cinematic" in args else 1
+    if "--low" in args: quality = 0
     var style := 0 if "--original" in args else 1
     var expect_bake := "--before" not in args and style == 1
     host = ClassDB.instantiate("GameHost")
@@ -231,6 +341,14 @@ func test() -> bool:
             var present = host.find_children("InteriorLighting", "Node3D", true, false)
             if expect_bake != (present.size() == 1):
                 return false
+            if page == "" and "--sunshaft" in args:
+                if style == 1 and not await check_sunshaft(present[0]): return false
+                if style == 0 and host.find_child("SunShaft",true,false): return false
+            if page == "" and "--skylight" in args and not await check_skylight(style == 1 and quality > 0):
+                return false
+            if page == "" and expect_bake and "--workshop" in args:
+                if not await check_workshop(present[0]):
+                    return false
             var label: String = "garage" if page == "" else page
             if not await capture(label):
                 return false

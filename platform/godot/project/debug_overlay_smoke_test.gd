@@ -22,10 +22,16 @@ func click(host, position: Vector2, pressed: bool) -> void:
     Input.parse_input_event(event)
 
 func run_test() -> void:
+    root.size = Vector2i(960,540)
     var host = ClassDB.instantiate("GameHost")
     root.add_child(host)
     for frame in range(8):
         await process_frame
+    var overlay: Node = host.get_node("DebugOverlay")
+    if not overlay.find_children("*", "Control", true, false).is_empty():
+        push_error("ImGui debug overlay must not create Godot GUI controls")
+        quit(1)
+        return
     if not host.get_console_collapsed() or host.get_debug_live_rids() < 4:
         push_error("Debug console must initialize collapsed with live draw resources")
         quit(1)
@@ -80,8 +86,9 @@ func run_test() -> void:
     for frame in range(4):
         await process_frame
     if not host.console_contains("ROADWARS_COMMAND_TEST"):
-        await RenderingServer.frame_post_draw
-        root.get_texture().get_image().save_png("res://../../../build/debug_overlay.png")
+        if DisplayServer.get_name() != "headless":
+            await RenderingServer.frame_post_draw
+            root.get_texture().get_image().save_png("res://../../../build/debug_overlay.png")
         push_error("Console command input did not execute")
         quit(1)
         return
@@ -102,6 +109,7 @@ func run_test() -> void:
             quit(1)
             return
         host.free()
+        await create_timer(0.2).timeout
         host = ClassDB.instantiate("GameHost")
         root.add_child(host)
         for frame in range(3):
@@ -111,5 +119,6 @@ func run_test() -> void:
             return
     root.remove_child(host)
     host.free()
+    await create_timer(0.2).timeout
     print("ROADWARS_DEBUG_OVERLAY_SMOKE_OK")
     quit(0)

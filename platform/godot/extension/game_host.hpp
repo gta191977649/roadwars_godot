@@ -1,5 +1,6 @@
 #pragma once
-#include "game_src/core/runtime.hpp"
+#include "platform/debug/track_viewer.hpp"
+#include "platform/godot/presentation/runtime.hpp"
 #include "game_src/unresolved/collision_audio.hpp"
 #include "game_src/unresolved/engine_audio.hpp"
 #include "game_src/unresolved/game_entry.hpp"
@@ -7,7 +8,7 @@
 #include "game_src/unresolved/menu_frontend.hpp"
 #include "game_src/unresolved/race_ai_combat.hpp"
 #include "game_src/unresolved/race_music.hpp"
-#include "game_src/unresolved/race_presentation.hpp"
+#include "platform/godot/presentation/race_presentation.hpp"
 #include "game_src/unresolved/race_session.hpp"
 #include "game_src/unresolved/season_rules.hpp"
 #include "game_src/unresolved/tire_audio.hpp"
@@ -26,7 +27,7 @@
 #include "platform/godot/extension/season_profile_adapter.hpp"
 #include <godot_cpp/classes/audio_listener3d.hpp>
 #include <godot_cpp/classes/camera3d.hpp>
-#include "platform/godot/rendering/server_renderer.hpp"
+#include "platform/godot/rendering/godot_scene_presentation.hpp"
 #include <godot_cpp/classes/input_event.hpp>
 #include <godot_cpp/classes/node.hpp>
 #include <godot_cpp/classes/accept_dialog.hpp>
@@ -82,6 +83,10 @@ class GameHost : public godot::Node, public LoopHooks {
     bool get_console_collapsed() const;
     godot::Vector2 get_console_input_position() const;
     bool console_contains(godot::String text) const;
+    bool enter_track_viewer();
+    godot::Dictionary get_track_viewer_state() const;
+    bool track_viewer_action(godot::Dictionary action);
+    void trackview_post_draw();
     double get_debug_dpi_scale() const;
     godot::Dictionary get_frame_timing_state() const;
     godot::Array get_frame_profile_trace() const;
@@ -147,6 +152,7 @@ class GameHost : public godot::Node, public LoopHooks {
     int get_skid_vertex_count() const;
     void set_skid_marks_visible(bool);
     void set_particles_visible(bool visible);
+    bool set_test_vehicle_damage(double fraction);
     bool competition_test_step(double delta, bool autopilot);
     bool profile_competition_step(double delta, bool autopilot, int slot, bool nitrous);
     bool competition_weapon_test_step(double delta, int slot, bool nitrous);
@@ -160,15 +166,17 @@ class GameHost : public godot::Node, public LoopHooks {
                   LoopState& state) override;
 
   private:
+    std::unique_ptr<TrackViewerController> track_viewer_;
+    bool debug_overlay_allowed_{true};
     std::unique_ptr<DebugOverlayAdapter> debug_overlay_;
     bool ui_mouse_visible_{}, simulation_failed_{};
     std::optional<bool> chrome_mapping_override_;
     FrameTrace frame_trace_;
     std::uint64_t last_simulation_usec_{};
-    std::unique_ptr<ServerRenderer> renderer_;
+    std::unique_ptr<GodotScenePresentation> renderer_;
     std::unique_ptr<GraphicsSettingsAdapter> graphics_;
     void configure_graphics_resources();
-    void apply_track_quality();
+    void apply_track_quality(bool race_presentation = false);
     std::unique_ptr<Runtime> runtime_;
     std::unique_ptr<GameEntry> entry_;
     std::unique_ptr<MenuFrontend> menu_, pause_menu_;

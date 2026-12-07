@@ -26,6 +26,7 @@ class TemplateSelectionTests(unittest.TestCase):
         binary.write_bytes(b'compiled template')
         metadata = {
             'engine_commit': package.DEPENDENCIES['godot_engine_commit'],
+            'engine_patch_sha256': package.patch_digest(),
             'profile_sha256': hashlib.sha256(profile.read_bytes()).hexdigest(),
             'template_sha256': hashlib.sha256(binary.read_bytes()).hexdigest(),
         }
@@ -40,7 +41,7 @@ class TemplateSelectionTests(unittest.TestCase):
                 self.assertEqual(package.default_templates(), directory)
 
     def test_changed_profile_or_binary_is_rejected(self):
-        for changed in ['profile', 'binary', 'commit']:
+        for changed in ['profile', 'binary', 'commit', 'patch']:
             with self.subTest(changed=changed), tempfile.TemporaryDirectory() as temporary:
                 root = Path(temporary)
                 directory, profile, binary = self.fixture(root)
@@ -51,7 +52,7 @@ class TemplateSelectionTests(unittest.TestCase):
                 else:
                     metadata = directory / 'roadwars_template.json'
                     values = json.loads(metadata.read_text())
-                    values['engine_commit'] = 'wrong commit'
+                    values['engine_patch_sha256' if changed == 'patch' else 'engine_commit'] = 'stale'
                     metadata.write_text(json.dumps(values))
                 with patch.object(package, 'ROOT', root), patch.object(sys, 'platform', 'win32'):
                     with self.assertRaisesRegex(ValueError, 'stale or modified'):
@@ -61,3 +62,29 @@ class TemplateSelectionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             with patch.object(package, 'ROOT', Path(temporary)), patch.object(sys, 'platform', 'win32'):
                 self.assertIsNone(package.size_templates())
+
+
+class PackageCacheTests(unittest.TestCase):
+    def test_incremental_stage_prunes_removed_resources_and_keeps_import_cache(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            stage = Path(temporary).resolve()
+            files = {'current.gd': b'first', 'removed.gd': b'old'}
+            def sync():
+                package.sync_stage(stage, files, {k: package.digest(v) for k, v in files.items()})
+            sync()
+            stamp = (stage / 'current.gd').stat().st_mtime_ns
+            (stage / '.godot').mkdir()
+            imported = stage / '.godot/imported_texture'
+            imported.write_bytes(b'cached')
+            for name in files:
+                (stage / (name + '.uid')).touch()
+            del files['removed.gd']
+            sync()
+            self.assertFalse((stage / 'removed.gd').exists())
+            self.assertFalse((stage / 'removed.gd.uid').exists())
+            self.assertTrue((stage / 'current.gd.uid').exists())
+            self.assertEqual((stage / 'current.gd').stat().st_mtime_ns, stamp)
+            files['current.gd'] = b'other'
+            sync()
+            self.assertEqual((stage / 'current.gd').read_bytes(), b'other')
+            self.assertEqual(imported.read_bytes(), b'cached')

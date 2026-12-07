@@ -1,3 +1,5 @@
+#include "platform/godot/presentation/visual_geometry.hpp"
+#include "platform/godot/presentation/vehicle_lod.hpp"
 #include "game_src/unresolved/vehicle_damage_visuals.hpp"
 #include <cassert>
 #include <cmath>
@@ -110,11 +112,16 @@ int main(int argc, char** argv) {
     assert(unrelated.share_paint_with(visuals) == Result::invalid_argument);
     assert(sibling.paint().rgba[(123 * 256 + 123) * 4] == std::byte{200});
     assert(unrelated.paint().rgba[(123 * 256 + 123) * 4] == std::byte{1});
+    const auto geometry_revision = visuals.geometry_revision();
+    const auto paint_revision = visuals.paint_revision();
     const auto shared_revision = visuals.revision();
     assert(sibling.collision(event, random) == Result::ok);
+    assert(visuals.geometry_revision() == geometry_revision);
+    assert(visuals.paint_revision() == paint_revision + 1);
+    assert(sibling.paint_revision() == visuals.paint_revision());
     assert(visuals.revision() == shared_revision + 1 && sibling.marks().size() == 1);
     assert(visuals.deformations().size() == 1 && sibling.deformations().size() == 1);
-    for (const auto& mesh : visuals.body_lods()) {
+    for (const auto& mesh : vehicle_damage_geometry(visuals)) {
         const auto p = mesh.parts[0].positions[0];
         assert(p.x == .35f && p.y == .05f && p.z == 1);
         assert(mesh.parts[0].normals[0].y == 1);
@@ -164,7 +171,7 @@ int main(int argc, char** argv) {
     assert(repair_visuals.repair(VehicleRepairRegion::front, .5f, 2, 4) == Result::ok);
     assert(repair_visuals.marks().size() == 3);
     assert(repair_visuals.deformations()[0].displacement.x == .125f);
-    for (const auto& mesh : repair_visuals.body_lods()) {
+    for (const auto& mesh : vehicle_damage_geometry(repair_visuals)) {
         assert(mesh.parts[0].positions[0].x == .125f);
         assert(mesh.parts[0].positions[1].x == 1.25f);
         assert(mesh.parts[0].normals[0].y == 1);
@@ -174,23 +181,23 @@ int main(int argc, char** argv) {
     assert(repair_visuals.paint().rgba[repaired_pixel] == std::byte{1});
     assert(repair_visuals.repair(VehicleRepairRegion::right, 1, 2, 4) == Result::ok);
     assert(repair_visuals.deformations().size() == 3 && repair_visuals.marks().size() == 2);
-    assert(repair_visuals.body_lods()[0].parts[0].positions[1].x == 1);
+    assert(vehicle_damage_geometry(repair_visuals)[0].parts[0].positions[1].x == 1);
     assert(repair_visuals.restore_state(damaged) == Result::ok);
     assert(repair_visuals.deformations().size() == 4 && repair_visuals.marks().size() == 4);
-    assert(repair_visuals.body_lods()[0].parts[0].positions[0].x == .25f);
+    assert(vehicle_damage_geometry(repair_visuals)[0].parts[0].positions[0].x == .25f);
     assert(repair_visuals.paint().rgba[repaired_pixel] == std::byte{200});
     assert(repair_visuals.repair(VehicleRepairRegion::rear, 1, 2, 4) == Result::ok);
-    assert(repair_visuals.body_lods()[0].parts[0].positions[2].x == 0);
+    assert(vehicle_damage_geometry(repair_visuals)[0].parts[0].positions[2].x == 0);
     assert(repair_visuals.deformations().size() == 3 && repair_visuals.marks().size() == 3);
     assert(repair_visuals.repair(VehicleRepairRegion::left, 1, 2, 4) == Result::ok);
-    assert(repair_visuals.body_lods()[0].parts[0].positions[3].x == -1);
+    assert(vehicle_damage_geometry(repair_visuals)[0].parts[0].positions[3].x == -1);
     assert(repair_visuals.deformations().size() == 2 && repair_visuals.marks().size() == 2);
     auto invalid_state = damaged;
     invalid_state.texture_path = "another-paint";
     assert(repair_visuals.restore_state(invalid_state) == Result::invalid_argument);
     assert(repair_visuals.repair(VehicleRepairRegion::all, 1, 2, 4) == Result::ok);
     assert(repair_visuals.deformations().empty() && repair_visuals.marks().empty());
-    for (const auto& mesh : repair_visuals.body_lods())
+    for (const auto& mesh : vehicle_damage_geometry(repair_visuals))
         for (std::size_t i = 0; i < repair_points.size(); ++i) {
             assert(mesh.parts[0].positions[i].x == repair_points[i].x);
             assert(mesh.parts[0].positions[i].z == repair_points[i].z);
@@ -208,7 +215,7 @@ int main(int argc, char** argv) {
                                "new-paint") == Result::ok);
     assert(repainted.reapply_deformations(damaged.deformations) == Result::ok);
     assert(repainted.marks().empty() && repainted.paint().rgba[repaired_pixel] == std::byte{7});
-    assert(repainted.body_lods()[0].parts[0].positions[0].x == .25f);
+    assert(vehicle_damage_geometry(repainted)[0].parts[0].positions[0].x == .25f);
     // Original repaint retains exact old mark rectangles and uses the NEW
     // livery's damage bitmap. Neither the old paint nor new RNG is imported.
     assert(repainted.configure(repair_body, bitmap(std::byte{7}), bitmap(std::byte{99}),
@@ -222,7 +229,7 @@ int main(int argc, char** argv) {
     assert(repainted.paint().rgba[repaired_pixel] == std::byte{99});
     assert(repainted.paint().rgba[0] == std::byte{7});
     assert(repainted.deformations().size() == damaged.deformations.size());
-    assert(repainted.body_lods()[0].parts[0].positions[0].x == .25f);
+    assert(vehicle_damage_geometry(repainted)[0].parts[0].positions[0].x == .25f);
     auto invalid_repaint = damaged;
     invalid_repaint.marks.resize(101);
     const auto before_bad_repaint = repainted.revision();
@@ -244,12 +251,12 @@ int main(int argc, char** argv) {
         VehicleDeformation{{}, {.25f, 0, 0}},
         VehicleDeformation{{.6f, 0, 0}, {.1f, 0, 0}}};
     assert(repainted.reapply_deformations(overlap_dents) == Result::ok);
-    assert(std::abs(repainted.body_lods()[0].parts[0].positions[0].x - .45f) < .00001f);
+    assert(std::abs(vehicle_damage_geometry(repainted)[0].parts[0].positions[0].x - .45f) < .00001f);
     // Removing the first dent changes which vertices the remaining dent reaches.
     // Subtracting .25 from the damaged position would incorrectly produce .20.
     assert(repainted.repair(VehicleRepairRegion::internal, 1, 2, 4) == Result::ok);
     assert(repainted.deformations().size() == 1);
-    assert(repainted.body_lods()[0].parts[0].positions[0].x == .1f);
+    assert(vehicle_damage_geometry(repainted)[0].parts[0].positions[0].x == .1f);
     VehicleDamageVisuals pixel_visuals;
     assert(pixel_visuals.configure(meshes(), bitmap(std::byte{1}), bitmap(std::byte{200}),
                                     "pixel-paint", TextureTransparency::color_key) == Result::ok);
@@ -337,10 +344,10 @@ int main(int argc, char** argv) {
                 if (result != Result::ok)
                     std::cerr << vehicle << " paint " << paint << ": " << error << '\n';
                 assert(result == Result::ok);
-                assert(!visuals.body_lods()[0].parts.empty() && visuals.paint().width == 256);
+                assert(!vehicle_damage_geometry(visuals)[0].parts.empty() && visuals.paint().width == 256);
                 assert(visuals.texture_transparency() == TextureTransparency::color_key);
                 auto actual = contact();
-                actual.world_point = visuals.body_lods()[0].parts[0].positions[0];
+                actual.world_point = vehicle_damage_geometry(visuals)[0].parts[0].positions[0];
                 actual.width = 10;
                 actual.length = 10;
                 const auto before = draws;

@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 from local_config import ROOT, load_config
+from godot_engine_patch import patch_digest
 from build import build_lock, build_target
 
 DEPENDENCIES = json.loads((ROOT / 'scripts/dependencies.lock.json').read_text())
@@ -28,6 +29,7 @@ def size_templates():
     binary = directory / 'windows_release_x86_64.exe'
     profile = ROOT / 'platform/godot/template_size.py'
     if (metadata.get('engine_commit') != DEPENDENCIES['godot_engine_commit'] or
+            metadata.get('engine_patch_sha256') != patch_digest() or
             metadata.get('profile_sha256') != hashlib.sha256(profile.read_bytes()).hexdigest() or
             not binary.is_file() or
             metadata.get('template_sha256') != hashlib.sha256(binary.read_bytes()).hexdigest()):
@@ -48,6 +50,52 @@ def default_templates():
     installed = base / 'export_templates' / (VERSION + '.stable')
     local = ROOT / 'build/tools/export_templates' / (VERSION + '.stable')
     return installed if installed.is_dir() else local
+
+def digest(value):
+    if isinstance(value, bytes):
+        return hashlib.sha256(value).hexdigest()
+    hasher = hashlib.sha256()
+    with value.open('rb') as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b''):
+            hasher.update(block)
+    return hasher.hexdigest()
+
+
+def package_outputs(directory, executable, library):
+    if {p.name for p in directory.iterdir()} != {executable, library}:
+        return None
+    if not all((directory / name).is_file() for name in (executable, library)):
+        return None
+    return {name: digest(directory / name) for name in (executable, library)}
+
+
+def sync_stage(stage, files, digests):
+    # Preserve imported textures and the generated sidecars of current resources.
+    for directory, folders, names in os.walk(stage):
+        parent = Path(directory)
+        if parent.resolve() != parent:
+            raise ValueError('Unsafe staged directory: ' + str(parent))
+        if parent == stage and '.godot' in folders:
+            folders.remove('.godot')
+        for name in names:
+            path = parent / name
+            relative = path.relative_to(stage).as_posix()
+            if relative in files or (path.suffix in {'.uid', '.import'} and
+                                     relative[:-len(path.suffix)] in files):
+                continue
+            path.unlink()
+    for name, value in files.items():
+        path = stage / name
+        if path.resolve() != path:
+            raise ValueError('Unsafe staged file: ' + str(path))
+        if path.is_file() and digest(path) == digests[name]:
+            continue
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if isinstance(value, bytes):
+            path.write_bytes(value)
+        else:
+            shutil.copyfile(value, path)
+
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
@@ -79,7 +127,8 @@ def main(argv=None):
         if console.is_file(): godot = str(console)
     if not godot:
         raise ValueError('Pass --godot or put the matching Godot editor on PATH')
-    if not subprocess.check_output([godot, '--version'], text=True).startswith(VERSION + '.'):
+    editor_version = subprocess.check_output([godot, '--version'], text=True).strip()
+    if not editor_version.startswith(VERSION + '.'):
         raise ValueError('Godot editor version does not match ' + VERSION)
     build_preset = 'godot-release' if args.config == 'Release' else 'godot'
     if not args.skip_build:
@@ -89,44 +138,63 @@ def main(argv=None):
         if not extension.is_file():
             raise ValueError('Native library was not produced: ' + str(extension))
         stage = ROOT / 'build/package-project' / (target + '-' + args.config.lower())
-        # Rebuild the staging allowlist, so stale tests/assets cannot enter a pack.
-        if stage.exists():
-            resolved = stage.resolve()
-            if not resolved.is_relative_to(ROOT.resolve()) or not resolved.is_relative_to((ROOT / 'build/package-project').resolve()):
-                raise ValueError('Unsafe package staging directory: ' + str(resolved))
-            shutil.rmtree(resolved)
-        stage.mkdir(parents=True, exist_ok=True)
-        # Allowlist rather than excluding an evolving collection of smoke scenes.
+        if stage.resolve() != stage or not stage.is_relative_to(ROOT / 'build/package-project'):
+            raise ValueError('Unsafe package staging directory: ' + str(stage))
         source = ROOT / 'platform/godot/project'
-        for name in ['project.godot', 'bootstrap.tscn', 'roadwars.gdextension', 'graphics_backend_probe.gd',
-                     'weather_lights.gd', 'light_visibility.gd', 'corona.gdshader', 'ground_layers.png', 'ground_layers.png.import',
-                     'vehicle_finishes.png', 'vehicle_finishes.png.import']:
-            shutil.copy2(source / name, stage / name)
-        (stage / 'bin').mkdir(exist_ok=True)
-        shutil.copy2(extension, stage / 'bin' / library)
-        # A single library serves the editor import and this configuration's export.
-        manifest = (stage / 'roadwars.gdextension').read_text().split('[libraries]')[0]
+        files = {name: source / name for name in (
+            'project.godot', 'bootstrap.tscn', 'graphics_backend_probe.gd', 'weather_lights.gd',
+            'train_lighting.gd',
+            'tunnel_water_surface.gd',
+            'solar_rays.gd',
+            'station_skylight.gd', 'station_skylight.gdshader',
+            'water_mirror.gd', 'wheel_water.gd', 'wheel_spray.gdshader', 'corona.gdshader', 'ground_layers.png',
+            'ground_layers.png.import', 'vehicle_finishes.png', 'vehicle_finishes.png.import')}
+        for folder, suffixes in [('material_lab', ('.png', '.png.import', '.gd', '.cfg')),
+                                 ('garage_room', ('.png', '.png.import', '.gd', '.gdshader'))]:
+            for asset in (source / folder).iterdir():
+                if asset.is_file() and asset.name.endswith(suffixes):
+                    files[folder + '/' + asset.name] = asset
+        files['bin/' + library] = extension
+        for dependency in ('imgui', 'imgui-console'):
+            files['licenses/' + dependency + '.txt'] = (
+                ROOT / 'platform/godot/third_party' / dependency / 'LICENSE.txt')
+        manifest = (source / 'roadwars.gdextension').read_text().split('[libraries]')[0]
         key = {'windows': 'windows.x86_64', 'linux': 'linux.x86_64', 'macos': 'macos'}[target]
-        (stage / 'roadwars.gdextension').write_text(
-            manifest + '[libraries]\n' + key + ' = "res://bin/' + library + '"\n')
-        # Preload the known native bootstrap at engine initialization rather than
-        # hot-discovering its non-reloadable library during the first editor scan.
-        (stage / '.godot').mkdir()
-        (stage / '.godot/extension_list.cfg').write_text('res://roadwars.gdextension\n')
+        files['roadwars.gdextension'] = (
+            manifest + '[libraries]\n' + key + ' = "res://bin/' + library + '"\n').encode()
+        files['.godot/extension_list.cfg'] = b'res://roadwars.gdextension\n'
         presets = (ROOT / 'platform/godot/export_presets.cfg').read_text()
         index = ['Windows', 'Linux', 'macOS'].index(preset)
         marker = f'[preset.{index}.options]'
-        escaped = str(template_path).replace('\\', '/')
-        presets = presets.replace(marker, marker + '\ncustom_template/release="' + escaped + '"')
-        (stage / 'export_presets.cfg').write_text(presets)
+        files['export_presets.cfg'] = presets.replace(
+            marker, marker + '\ncustom_template/release="' + template_path.as_posix() + '"').encode()
         destination = ROOT / 'bin' / args.config
         destination.mkdir(parents=True, exist_ok=True)
-        subprocess.run([godot, '--headless', '--path', str(stage), '--editor', '--import', '--quit'], cwd=stage, check=True)
-        subprocess.run([godot, '--headless', '--path', str(stage), '--export-release', preset, str(destination / executable)], cwd=stage, check=True)
+        digests = {name: digest(value) for name, value in files.items()}
+        stamp = stage.parent / (stage.name + '.json')
+        if sys.platform == 'win32':
+            editor = Path(shutil.which(godot) or godot).resolve()
+            inputs = dict(files=digests, template=digest(template_path), editor=str(editor),
+                          editor_version=editor_version, exporter=digest(Path(__file__)))
+            outputs = package_outputs(destination, executable, library)
+            try:
+                cached = json.loads(stamp.read_text())
+            except (OSError, ValueError):
+                cached = None
+            if outputs and cached == dict(inputs=inputs, outputs=outputs):
+                print('Using cached standalone ' + args.config + ' package:', destination, flush=True)
+                return 0
+            stamp.unlink(missing_ok=True)
+        sync_stage(stage, files, digests)
+        subprocess.run([godot, '--headless', '--audio-driver', 'Dummy', '--path', str(stage), '--editor', '--import', '--quit'], cwd=stage, check=True)
+        subprocess.run([godot, '--headless', '--audio-driver', 'Dummy', '--path', str(stage), '--export-release', preset, str(destination / executable)], cwd=stage, check=True)
         if not (destination / executable).exists():
             raise ValueError('Export did not produce ' + executable)
-        if sys.platform == 'win32' and sorted(p.name for p in destination.iterdir()) != sorted([executable, library]):
-            raise ValueError('Package directory must contain exactly the EXE and DLL: ' + str(destination))
+        if sys.platform == 'win32':
+            outputs = package_outputs(destination, executable, library)
+            if not outputs:
+                raise ValueError('Incomplete Windows package: ' + str(destination))
+            stamp.write_text(json.dumps(dict(inputs=inputs, outputs=outputs)))
         print('Standalone ' + args.config + ' package:', destination, flush=True)
     return 0
 

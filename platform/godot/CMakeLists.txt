@@ -31,30 +31,44 @@ foreach(_dependency IN ITEMS imgui imgui-console)
 endforeach()
 set(_imgui "${CMAKE_CURRENT_SOURCE_DIR}/third_party/imgui")
 set(_console "${CMAKE_CURRENT_SOURCE_DIR}/third_party/imgui-console")
-add_library(roadwars_imgui STATIC ${_imgui}/imgui.cpp ${_imgui}/imgui_draw.cpp
+add_library(roadwars_diagnostics STATIC ${_imgui}/imgui.cpp ${_imgui}/imgui_draw.cpp
   ${_imgui}/imgui_tables.cpp ${_imgui}/imgui_widgets.cpp ${_console}/src/imgui_console.cpp
-  ${PROJECT_SOURCE_DIR}/game_src/extensions/debug_overlay.cpp
+  ${PROJECT_SOURCE_DIR}/platform/godot/debug/imgui_overlay.cpp
+  ${PROJECT_SOURCE_DIR}/game_src/extensions/debug_messages.cpp
   ${PROJECT_SOURCE_DIR}/game_src/extensions/console_streams.cpp)
-target_include_directories(roadwars_imgui PUBLIC ${PROJECT_SOURCE_DIR} ${_imgui} ${_console}/include
+target_include_directories(roadwars_diagnostics PUBLIC ${PROJECT_SOURCE_DIR} ${_imgui} ${_console}/include
   ${_console}/include/imgui_console)
-set_target_properties(roadwars_imgui PROPERTIES POSITION_INDEPENDENT_CODE ON)
-add_library(roadwars_godot SHARED extension/register_types.cpp extension/game_host.cpp extension/game_files.cpp extension/engine_audio_adapter.cpp extension/sfx_audio_adapter.cpp rendering/server_renderer.cpp)
+set_target_properties(roadwars_diagnostics PROPERTIES POSITION_INDEPENDENT_CODE ON)
+add_library(roadwars_godot SHARED extension/register_types.cpp extension/game_host.cpp extension/game_files.cpp extension/engine_audio_adapter.cpp extension/sfx_audio_adapter.cpp rendering/godot_scene_presentation.cpp)
 target_sources(roadwars_godot PRIVATE extension/debug_overlay.cpp extension/startup_directory.cpp extension/graphics_settings_adapter.cpp)
 target_sources(roadwars_godot PRIVATE extension/original_weapon_input.cpp)
+target_sources(roadwars_godot PRIVATE
+  ../debug/track_viewer.cpp ../debug/track_viewer_ui.cpp ../debug/track_viewer_capture.cpp
+  ../debug/track_viewer_graphics.cpp)
 target_sources(roadwars_godot PRIVATE extension/combat_audio_adapter.cpp)
 target_sources(roadwars_godot PRIVATE extension/frontend_video_audio.cpp)
 target_sources(roadwars_godot PRIVATE extension/sound_options_adapter.cpp)
-target_sources(roadwars_godot PRIVATE extension/season_profile_adapter.cpp rendering/classic_environment.cpp rendering/track_cover.cpp rendering/interior_lighting.cpp rendering/ground_course.cpp)
+target_sources(roadwars_godot PRIVATE extension/season_profile_adapter.cpp rendering/classic_environment.cpp rendering/track_cover.cpp rendering/interior_lighting.cpp rendering/ground_course.cpp rendering/native_visibility.cpp rendering/scene_state_consumer.cpp)
 if(WIN32)
   target_link_libraries(roadwars_godot PRIVATE msacm32)
 endif()
-set(_shader_dir "${PROJECT_SOURCE_DIR}/game_src/shader")
+set(_shader_dir "${PROJECT_SOURCE_DIR}/platform/godot/shader")
 file(READ "${_shader_dir}/billboard_basis.gdshaderinc" RW_BILLBOARD_BASIS)
+file(READ "${_shader_dir}/vehicle_reflection.gdshader" RW_VEHICLE_REFLECTION)
+file(READ "${_shader_dir}/open_water.gdshader" RW_OPEN_WATER)
+file(READ "${_shader_dir}/tunnel_sun_shafts.gdshader" RW_TUNNEL_SHAFTS)
 file(READ "${_shader_dir}/original_surface.gdshader" RW_SURFACE_SHADER)
 file(READ "${_shader_dir}/original_particle.gdshader" RW_PARTICLE_SHADER)
 file(READ "${_shader_dir}/volume_particle.gdshader" RW_VOLUME_PARTICLE)
 file(READ "${_shader_dir}/cloud_layers.gdshaderinc" RW_CLOUDS)
+file(READ "${_shader_dir}/sun_glare.gdshader" RW_SUN_GLARE)
+string(REPLACE "#include \"cloud_layers.gdshaderinc\"" "${RW_CLOUDS}" RW_SUN_GLARE "${RW_SUN_GLARE}")
 string(REPLACE "#include \"cloud_layers.gdshaderinc\"" "${RW_CLOUDS}" RW_SURFACE_SHADER "${RW_SURFACE_SHADER}")
+file(READ "${_shader_dir}/tunnel_waves.gdshaderinc" RW_TUNNEL_WAVES)
+foreach(_source IN ITEMS RW_TUNNEL_SHAFTS RW_SURFACE_SHADER)
+  string(REPLACE "#include \"tunnel_waves.gdshaderinc\"" "${RW_TUNNEL_WAVES}" ${_source} "${${_source}}")
+endforeach()
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_shader_dir}/tunnel_waves.gdshaderinc")
 file(READ "${_shader_dir}/track_cover.gdshaderinc" RW_TRACK_COVER)
 foreach(_source IN ITEMS RW_SURFACE_SHADER RW_PARTICLE_SHADER RW_VOLUME_PARTICLE)
   string(REPLACE "#include \"track_cover.gdshaderinc\"" "${RW_TRACK_COVER}" ${_source} "${${_source}}")
@@ -62,6 +76,8 @@ foreach(_source IN ITEMS RW_SURFACE_SHADER RW_PARTICLE_SHADER RW_VOLUME_PARTICLE
     ${_source} "${${_source}}")
 endforeach()
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+  "${_shader_dir}/sun_glare.gdshader"
+  "${_shader_dir}/open_water.gdshader" "${_shader_dir}/tunnel_sun_shafts.gdshader" "${_shader_dir}/vehicle_reflection.gdshader"
   "${_shader_dir}/billboard_basis.gdshaderinc" "${_shader_dir}/original_surface.gdshader"
   "${_shader_dir}/volume_particle.gdshader" "${_shader_dir}/original_particle.gdshader" "${_shader_dir}/cloud_layers.gdshaderinc" "${_shader_dir}/track_cover.gdshaderinc")
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/rendering/track_environments.cfg" RW_TRACK_ENVIRONMENTS)
@@ -69,7 +85,7 @@ set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_
 configure_file(rendering/track_environments.hpp.in generated/track_environments.hpp @ONLY)
 configure_file(rendering/shader_sources.hpp.in generated/shader_sources.hpp @ONLY)
 target_include_directories(roadwars_godot PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
-target_link_libraries(roadwars_godot PRIVATE roadwars_core godot-cpp roadwars_imgui)
+target_link_libraries(roadwars_godot PRIVATE roadwars_presentation godot-cpp roadwars_diagnostics)
 target_include_directories(roadwars_godot PRIVATE ${PROJECT_SOURCE_DIR})
 set(ROADWARS_EXTENSION_OUTPUT_DIRECTORY "" CACHE PATH
   "Optional extension staging directory for validation without replacing a running DLL")
@@ -95,12 +111,12 @@ endif()
 
 if(BUILD_TESTING)
   add_executable(roadwars_frontend_video_audio_test ${PROJECT_SOURCE_DIR}/tests/platform/frontend_video_audio_test.cpp extension/frontend_video_audio.cpp)
-  target_link_libraries(roadwars_frontend_video_audio_test PRIVATE roadwars_core)
+  target_link_libraries(roadwars_frontend_video_audio_test PRIVATE roadwars_presentation)
   if(WIN32)
     target_link_libraries(roadwars_frontend_video_audio_test PRIVATE msacm32)
   endif()
   add_test(NAME frontend_video_audio COMMAND roadwars_frontend_video_audio_test)
   add_executable(roadwars_debug_overlay_test ${PROJECT_SOURCE_DIR}/tests/extensions/debug_overlay_test.cpp)
-  target_link_libraries(roadwars_debug_overlay_test PRIVATE roadwars_imgui)
+  target_link_libraries(roadwars_debug_overlay_test PRIVATE roadwars_diagnostics)
   add_test(NAME debug_overlay COMMAND roadwars_debug_overlay_test)
 endif()

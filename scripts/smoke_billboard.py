@@ -9,7 +9,7 @@ def main():
     console = executable.with_name(executable.stem + '_console.exe')
     if console.is_file():
         executable = console
-    command = [str(executable), '--path', str(ROOT / 'platform/godot/project'),
+    command = [str(executable), '--audio-driver', 'Dummy', '--path', str(ROOT / 'platform/godot/project'),
                '--script', 'res://billboard_smoke_test.gd', '--', '--diagnostic', '--no-debug-overlay']
     result = subprocess.run(command, cwd=ROOT, capture_output=True, text=True, timeout=60)
     print(result.stdout, result.stderr)

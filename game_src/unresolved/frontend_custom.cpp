@@ -54,20 +54,7 @@ std::string grouped_number(std::string value) {
 }
 void sprite_region(FrontendCanvas& canvas, const FrontendSprite& sprite, HudRect source,
                    HudRect destination, std::array<float, 4> color) {
-    HudQuad quad;
-    quad.texture = sprite.texture;
-    const auto x = static_cast<float>(destination.x), y = static_cast<float>(destination.y);
-    quad.positions = {{{x, y},
-                       {x + destination.width, y},
-                       {x + destination.width, y + destination.height},
-                       {x, y + destination.height}}};
-    const float left = static_cast<float>(source.x) / sprite.width,
-                right = static_cast<float>(source.x + source.width) / sprite.width,
-                top = 1 - static_cast<float>(source.y) / sprite.height,
-                bottom = 1 - static_cast<float>(source.y + source.height) / sprite.height;
-    quad.uv = {{{left, top}, {right, top}, {right, bottom}, {left, bottom}}};
-    quad.colors.fill(color);
-    canvas.append(std::span<const HudQuad>(&quad, 1));
+    canvas.sprite_region(sprite, source, destination, color);
 }
 int integer(const Configuration& config, std::string_view section, std::string_view key,
             int fallback = 0) {

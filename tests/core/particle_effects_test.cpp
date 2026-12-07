@@ -1,3 +1,4 @@
+#include "platform/godot/presentation/visual_geometry.hpp"
 #include "game_src/unresolved/particle_effects.hpp"
 #include <cmath>
 #include <stdexcept>

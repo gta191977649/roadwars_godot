@@ -24,7 +24,7 @@ def main():
         userdata = Path(os.environ.get('XDG_DATA_HOME', Path.home() / '.local/share')) / 'godot/app_userdata/RoadWars Reconstruction'
     names = ('graphics.cfg', 'graphics.last-good.cfg', 'graphics.cfg.tmp')
     previous = {name: (userdata / name).read_bytes() if (userdata / name).exists() else None for name in names}
-    base = [engine, '--path', str(ROOT / 'platform/godot/project'), '--resolution', '960x540']
+    base = [engine, '--audio-driver', 'Dummy', '--path', str(ROOT / 'platform/godot/project'), '--resolution', '960x540']
     def run(script, driver=None, assets=False, user_args=()):
         command = base + (['--rendering-driver', driver, '--rendering-method',
                            'gl_compatibility' if driver in ('opengl3', 'opengl3_angle') else 'forward_plus'] if driver else []) + ['--script', 'res://' + script, '--', '--no-debug-overlay']

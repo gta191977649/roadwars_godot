@@ -50,6 +50,12 @@ std::array<Vec3, 4> footprint(const VehicleDynamics& v) {
     return collision_footprint(body);
 }
 } // namespace
+
+std::optional<Transform> RaceSession::nitrous_mount(std::size_t participant) const {
+    const auto& vehicle = *racers_.at(participant).vehicle;
+    return vehicle.combat()->node_world_pose(
+        "RearWeaponMount", combat_pose(vehicle, static_cast<std::int32_t>(participant + 1)));
+}
 RaceSession::~RaceSession() {
     if (replaying()) {
         std::string error;
@@ -1500,9 +1506,7 @@ Result RaceSession::advance_combat(float dt, std::string& error, bool callbacks_
                     state_mut.velocity = add(state_mut.velocity, step.velocity_delta);
                     const auto magnitude = std::sqrt(forward.x * forward.x + forward.y * forward.y +
                                                      forward.z * forward.z);
-                    const auto mount = vehicle.combat()->node_world_pose(
-                        "RearWeaponMount",
-                        combat_pose(vehicle, static_cast<std::int32_t>(key.owner + 1)));
+                    const auto mount = nitrous_mount(key.owner);
                     if (!mount) {
                         error = "Original runtime RearWeaponMount pose unavailable";
                         return Result::unavailable;

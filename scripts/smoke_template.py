@@ -55,7 +55,7 @@ func _initialize() -> void:
     settings.write_text(settings.read_text().replace('run/main_scene="res://bootstrap.tscn"',
         'run/main_scene="res://template_empty.tscn"\nrun/main_loop_type="RoadWarsTemplateMainLoop"'))
     editor = load_config()['godot_executable']
-    imported = subprocess.run([editor, '--headless', '--path', str(project),
+    imported = subprocess.run([editor, '--headless', '--audio-driver', 'Dummy', '--path', str(project),
                                '--editor', '--import', '--quit'], **options)
     (output / 'import.log').write_text(imported.stdout + imported.stderr, encoding='utf-8')
     if imported.returncode or 'ERROR:' in imported.stderr:
@@ -69,7 +69,7 @@ func _initialize() -> void:
     distribution = output / 'bin'
     distribution.mkdir(exist_ok=True)
     runtime = distribution / 'RoadWars-Validation.exe'
-    exported = subprocess.run([editor, '--headless', '--path', str(project),
+    exported = subprocess.run([editor, '--headless', '--audio-driver', 'Dummy', '--path', str(project),
                                '--export-release', 'Windows', str(runtime)], **options)
     export_text = exported.stdout + exported.stderr
     (output / 'export.log').write_text(export_text, encoding='utf-8')
@@ -82,7 +82,7 @@ func _initialize() -> void:
         ('lifecycle-headless', 'smoke_test', ['--headless'], ['--diagnostic'], 'ROADWARS_SMOKE_OK'),
         ('render-vulkan', 'smoke_test', ['--rendering-driver', 'vulkan'], ['--diagnostic'], 'ROADWARS_SMOKE_OK'),
         ('render-opengl', 'smoke_test', ['--rendering-method', 'gl_compatibility', '--rendering-driver', 'opengl3'], ['--diagnostic'], 'ROADWARS_SMOKE_OK'),
-        ('render-server-vulkan', 'graphics_backend_probe', [], ['--graphics-probe-output=' + str(output / 'vulkan-probe.txt')], 'ROADWARS_RENDER_SERVER_PROBE_OK'),
+        ('native-scene-vulkan', 'graphics_backend_probe', [], ['--graphics-probe-output=' + str(output / 'vulkan-probe.txt')], 'ROADWARS_NATIVE_SCENE_PROBE_OK'),
         ('shader-constants', 'shader_constants_smoke_test', [], [], 'ROADWARS_SHADER_CONSTANTS_OK'),
         ('fog', 'fog_smoke_test', [], ['--diagnostic'], 'ROADWARS_FOG_SMOKE_OK'),
         ('frontend', 'menu_smoke_test', [], [], 'ROADWARS_MENU_SMOKE_OK'),
@@ -114,7 +114,7 @@ func _initialize() -> void:
                 (user / preference).unlink(missing_ok=True)
         log = output / (name + '.log')
         case_common = [arg for arg in common if name != 'debug-overlay' or arg != '--no-debug-overlay']
-        command = [str(runtime), '--log-file', str(log),
+        command = [str(runtime), '--audio-driver', 'Dummy', '--log-file', str(log),
                    *engine_args, '--', '--template-case=' + script, '--capture=' + str(output / (name + '.png')), *case_common, *user_args]
         result = subprocess.run(command, **options)
         text = result.stdout + result.stderr

@@ -1,8 +1,8 @@
-add_library(roadwars_core STATIC core/runtime.cpp core/graphics_settings.cpp unresolved/game_entry.cpp
-  unresolved/menu_frontend.cpp unresolved/frontend_canvas.cpp unresolved/frontend_custom.cpp
-  unresolved/frontend_video.cpp unresolved/frontend_localization.cpp
-  unresolved/frontend_scene.cpp unresolved/chrome_mapping.cpp
-  unresolved/race_frontend.cpp unresolved/cockpit_frontend.cpp
+add_library(roadwars_core STATIC core/graphics_settings.cpp unresolved/game_entry.cpp
+  unresolved/menu_frontend.cpp unresolved/frontend_custom.cpp
+  unresolved/frontend_localization.cpp
+
+  unresolved/race_frontend.cpp
   unresolved/race_frontend_equipment.cpp unresolved/skeletal_mesh_runtime.cpp
   unresolved/race_music.cpp unresolved/race_start.cpp unresolved/race_replay.cpp
   unresolved/race_session_replay.cpp
@@ -26,7 +26,7 @@ add_library(roadwars_core STATIC core/runtime.cpp core/graphics_settings.cpp unr
   unresolved/race_route.cpp unresolved/race_ai.cpp unresolved/race_session.cpp unresolved/race_collision.cpp
   unresolved/resource_store.cpp unresolved/mesh_scene.cpp unresolved/bitmap.cpp
   unresolved/track_collision.cpp unresolved/game_initialization.cpp
-  unresolved/race_presentation.cpp unresolved/vehicle_dynamics.cpp unresolved/vehicle_input.cpp
+  unresolved/vehicle_dynamics.cpp unresolved/vehicle_input.cpp
   unresolved/contact_orientation.cpp unresolved/wall_response.cpp
   unresolved/track_render_settings.cpp unresolved/particle_effects.cpp unresolved/wheel_pose.cpp
   unresolved/engine_audio.cpp unresolved/track_animation.cpp)

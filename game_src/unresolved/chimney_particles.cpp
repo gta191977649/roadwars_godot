@@ -10,7 +10,7 @@ Result ChimneyParticles::configure(float view_distance) {
         return Result::invalid_argument;
     particles_ = {};
     animation_ = {};
-    triangles_ = {};
+    shapes_ = {};
     order_.clear();
     next_ = 0;
     emission_ = 0;
@@ -48,8 +48,7 @@ Result ChimneyParticles::advance(float dt, Vec3 stack, Vec3 camera, ParticleRand
             p.atlas_frame = random.next() % 4;
             p.active = true;
             animation_[next_] = 0;
-            triangles_[next_] = {Vec3{-.625f, -1.875f, 0}, Vec3{-.625f, .625f, 0},
-                                 Vec3{1.875f, .625f, 0}};
+            shapes_[next_] = {-.625f, -1.875f, .625f, 1.875f};
             order_.insert(order_.begin(), static_cast<std::uint32_t>(next_));
             next_ = (next_ + 1) % 10;
         }
@@ -72,13 +71,11 @@ Result ChimneyParticles::advance(float dt, Vec3 stack, Vec3 camera, ParticleRand
         }
         p.color_argb = (static_cast<std::uint32_t>(p.remaining_life * 255) << 24) | 0x999999u;
         p.position.y += dt;
-        auto& triangle = triangles_[slot];
-        triangle[0].x -= .75f * dt;
-        triangle[0].y -= 2.25f * dt;
-        triangle[1].x -= .75f * dt;
-        triangle[1].y += .75f * dt;
-        triangle[2].x += 2.25f * dt;
-        triangle[2].y += .75f * dt;
+        auto& shape = shapes_[slot];
+        shape.left -= .75f * dt;
+        shape.bottom -= 2.25f * dt;
+        shape.top += .75f * dt;
+        shape.right += 2.25f * dt;
         ++i;
     }
     return Result::ok;

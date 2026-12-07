@@ -17,6 +17,8 @@ Result WeaponRearBlastPool::configure(std::string_view weapon, ParticleRandom& r
     primary_.assign(50, {});
     hue_.assign(50, 0);
     secondary_.assign(reactive_ ? 10 : 0, {});
+    primary_order_.reserve(primary_.size());
+    secondary_order_.reserve(secondary_.size());
     for (std::size_t index = 0; index < secondary_.size(); ++index) {
         const float angle = static_cast<float>(index) * 36 * .017455555498600006f;
         secondary_[index].velocity = {std::sin(angle), 0, std::cos(angle)};

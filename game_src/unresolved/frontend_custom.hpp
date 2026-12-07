@@ -1,5 +1,5 @@
 #pragma once
-#include "game_src/unresolved/frontend_canvas.hpp"
+#include "game_src/interfaces/frontend_presentation.hpp"
 #include <string>
 
 namespace roadwars {

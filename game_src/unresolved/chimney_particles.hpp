@@ -10,13 +10,13 @@ class ChimneyParticles {
     Result advance(float delta, Vec3 stack, Vec3 camera, ParticleRandom&);
     std::span<const ParticleRenderState> particles() const { return particles_; }
     std::span<const std::uint32_t> draw_order() const { return order_; }
-    std::span<const std::array<Vec3, 3>> triangles() const { return triangles_; }
+    std::span<const ParticleShape> shapes() const { return shapes_; }
     std::string_view texture_path() const { return "Textures/xxParticleFX.bmp"; }
 
   private:
     std::array<ParticleRenderState, 10> particles_{};
     std::array<float, 10> animation_{};
-    std::array<std::array<Vec3, 3>, 10> triangles_{};
+    std::array<ParticleShape, 10> shapes_{};
     std::vector<std::uint32_t> order_;
     std::size_t next_{};
     float range_{}, emission_{};

@@ -1,5 +1,5 @@
 #include "game_src/extensions/console_streams.hpp"
-#include "game_src/extensions/debug_overlay.hpp"
+#include "platform/godot/debug/imgui_overlay.hpp"
 #include <cmath>
 #include <imgui.h>
 #include <imgui_internal.h>
@@ -136,6 +136,18 @@ int main() {
         ui.frame(960, 540, 1.0f / 60, 1, 3, true);
         require(!ImGui::FindWindowByName("AI States")->Collapsed);
 
+        roadwars::ClassicGraphics graphics;
+        graphics.track = "Diagnostic fixture";
+        ui.frame(960, 540, 1.0f / 60, 1, 3, true, &graphics);
+        for (const char* name : {"Console", "Render profile", "Race Debug", "AI States",
+                                 "Enhanced Graphics", "Enhanced VFX"}) {
+            require(ImGui::FindWindowByName(name) != nullptr);
+            ImGui::SetWindowCollapsed(name, false);
+        }
+        ui.frame(1920, 1080, 1.0f / 60, 1, 3, true, &graphics);
+        require(!ImGui::FindWindowByName("Enhanced Graphics")->Collapsed &&
+                !ImGui::FindWindowByName("Enhanced VFX")->Collapsed);
+
         ui.race_options().selected_ai = 0;
         ui.frame(960, 540, 1.0f / 60, 1, 3, false);
         require(ui.race_debug_line_count() == 3);
@@ -143,5 +155,22 @@ int main() {
         ui.frame(960, 540, 1.0f / 60, 1, 3, false);
         require(!ui.has_race_debug() && ui.race_debug_line_count() == 0);
         require(ui.race_options().show_route); // Options survive scene changes only in memory.
+        const auto* large = ui.frame(1920, 1080, 1.0f / 60, 1, 3, false, nullptr, [] {
+            auto* draw = ImGui::GetForegroundDrawList();
+            for (int i = 0; i < 20000; ++i)
+                draw->AddRectFilled(ImVec2(20, 20), ImVec2(22, 22), IM_COL32_WHITE);
+        });
+        require(large->TotalVtxCount > 65536);
+        bool offset = false;
+        for (int i = 0; i < large->CmdListsCount; ++i) {
+            const auto* list = large->CmdLists[i];
+            for (const auto& command : list->CmdBuffer) {
+                offset |= command.VtxOffset != 0;
+                for (unsigned n = 0; n < command.ElemCount; ++n)
+                    require(list->IdxBuffer[command.IdxOffset + n] + command.VtxOffset <
+                            static_cast<unsigned>(list->VtxBuffer.Size));
+            }
+        }
+        require(offset);
     }
 }

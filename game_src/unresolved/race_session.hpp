@@ -161,6 +161,7 @@ class RaceSession {
         WeaponTrailPool pool;
     };
     std::span<const VehicleTrail> vehicle_trails() const { return vehicle_trails_; }
+    std::optional<Transform> nitrous_mount(std::size_t participant) const;
     std::span<const WeaponTrailPool> nitrous_trails() const { return nitrous_trails_; }
     int selected_hud_item() const { return selected_hud_item_; }
     struct Impact {

@@ -35,14 +35,6 @@ Transform original_skeletal_transform(Vec3 origin, float yaw, float pitch, float
 namespace {
 Vec3 read_vector(BinaryReader& reader) { return {reader.f32(), reader.f32(), reader.f32()}; }
 bool finite(Vec3 p) { return std::isfinite(p.x) && std::isfinite(p.y) && std::isfinite(p.z); }
-Vec3 apply(const std::array<float, 16>& matrix, Vec3 p, bool position) {
-    // Preserve original004ef50d product/addition ordering and row-vector serialized matrix.
-    const Vec3 result{p.z * matrix[8] + p.y * matrix[4] + p.x * matrix[0],
-                      p.z * matrix[9] + p.y * matrix[5] + p.x * matrix[1],
-                      p.z * matrix[10] + p.y * matrix[6] + p.x * matrix[2]};
-    return position ? Vec3{result.x + matrix[12], result.y + matrix[13], result.z + matrix[14]}
-                    : result;
-}
 } // namespace
 Result SkeletalMeshRuntime::load(ResourceStore& resources, std::string_view mesh_path,
                                  std::string_view animation_path, std::string& error) {
@@ -132,8 +124,6 @@ Result SkeletalMeshRuntime::decode(std::span<const std::byte> mesh,
             }
         if (motion.remaining() != 0)
             throw std::runtime_error("Unexpected SKA animation trailing bytes");
-        next.transformed_ = next.original_;
-        next.transform();
         *this = std::move(next);
         return Result::ok;
     } catch (const std::exception& exception) {
@@ -152,26 +142,11 @@ Result SkeletalMeshRuntime::advance(float delta) {
     if (period_ <= elapsed_) {
         elapsed_ = 0; // Original drops the remainder and advances at most one frame per callback.
         frame_ = (frame_ + 1) % frames_;
-        transform();
     }
     return Result::ok;
 }
 void SkeletalMeshRuntime::reset() {
     elapsed_ = 0;
     frame_ = 0;
-    if (frames_)
-        transform();
-}
-// RE-STUB: 93b4e4c301a5694b55e16977c2e52f4971bd9089659e3d58617c8af2368436c8:function:004ee7fc
-// Recovered direct preorder bone application, not a conventional parent-composed skeleton.
-// RE: 93b4e4c301a5694b55e16977c2e52f4971bd9089659e3d58617c8af2368436c8:function:004ef50d
-void SkeletalMeshRuntime::transform() {
-    for (std::size_t bone = 0; bone < bones_.size(); ++bone) {
-        const auto& matrix = matrices_[bone * frames_ + frame_];
-        for (const auto vertex : bones_[bone].vertices) {
-            transformed_.positions[vertex] = apply(matrix, original_.positions[vertex], true);
-            transformed_.normals[vertex] = apply(matrix, original_.normals[vertex], false);
-        }
-    }
 }
 } // namespace roadwars

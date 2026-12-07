@@ -20,8 +20,6 @@ ROOT = Path(__file__).resolve().parents[1]
 LOCK = json.loads((ROOT / 'scripts/dependencies.lock.json').read_text())
 
 def fetch_cpp():
-    from fetch_overlay import fetch_overlay
-    fetch_overlay()
     destination = ROOT / 'platform/godot/third_party/godot-cpp'
     marker = destination / '.roadwars_commit'
     commit = LOCK['godot_cpp_commit']
@@ -279,6 +277,8 @@ def main():
         parser.error('trace requires a track name, quoted when it contains spaces')
     if args.action == 'deps':
         fetch_cpp()
+        from fetch_overlay import fetch_overlay
+        fetch_overlay()
     elif args.action == 'test':
         run(['ctest', '--preset', (args.preset or 'core') + ('-release' if args.config == 'Release' else '')])
     else:

@@ -13,7 +13,8 @@ struct ClassicGraphics {
     float sun_pitch{-35}, sun_yaw{45}, sun_intensity{1.2f}, ambient_intensity{.65f};
     float fog_density{.001f}, fog_height{2}, height_density{}, mist_depth{}, scattering{.1f};
     float shadow_distance{90}, shadow_softness{1}, exposure{1}, contrast{1}, saturation{1};
-    float bloom_intensity{.12f}, ao_radius{.55f}, ao_intensity{.65f};
+    float bloom_intensity{.12f}, bloom_threshold{1.12f}, bloom_spread{.25f};
+    float ao_radius{.55f}, ao_intensity{.65f};
     bool vfx{true};
     bool soft_particles{true};
     bool lit_particles{true};
@@ -32,6 +33,7 @@ struct ClassicGraphics {
     float corona_range{155.0f};
     float headlight_energy{2.5f};
     float glare_energy{0.06f};
+    float glare_radius{0.2f}; // Angular radius in radians, independent of viewport aspect.
     float shaft_energy{0.045f};
     float cloud_cover{0.3f};
     float cloud_density{0.34f};
@@ -49,8 +51,7 @@ struct ClassicGraphics {
     using RGB = std::array<float, 3>;
     RGB sun_colour{1,.94f,.85f}, ambient_colour{.65f,.71f,.78f}, sky_colour{.55f,.68f,.82f};
     RGB fog_colour{.66f,.72f,.77f};
-    bool changed{}, save{}, reload{}, show_vfx_timing{};
-    float visibility_gpu_ms{-1};
+    bool changed{}, save{}, reload{}, open_material_lab{};
     std::string status;
 };
 struct ClassicParameter {
@@ -82,6 +83,8 @@ inline constexpr ClassicParameter kClassicParameters[]{
     {"exposure", &ClassicGraphics::exposure, .4f, 2},
     {"contrast", &ClassicGraphics::contrast, .75f, 1.25f},
     {"saturation", &ClassicGraphics::saturation, .5f, 1.4f},
+    {"bloom_threshold", &ClassicGraphics::bloom_threshold, .1f, 2.f},
+    {"bloom_spread", &ClassicGraphics::bloom_spread, 0.f, 1.f},
     {"bloom_intensity", &ClassicGraphics::bloom_intensity, 0, .5f},
     {"ao_radius", &ClassicGraphics::ao_radius, .1f, 2},
     {"ao_intensity", &ClassicGraphics::ao_intensity, 0, 2},
@@ -100,7 +103,8 @@ inline constexpr ClassicParameter kVfxParameters[]{
     {"corona_angle", &ClassicGraphics::corona_angle, 0.0f, 0.012f},
     {"corona_range", &ClassicGraphics::corona_range, 15.0f, 400.0f},
     {"headlight_energy", &ClassicGraphics::headlight_energy, 0.0f, 8.0f},
-    {"glare_energy", &ClassicGraphics::glare_energy, 0.0f, 0.3f},
+    {"glare_energy", &ClassicGraphics::glare_energy, 0.0f, 1.5f},
+    {"glare_radius", &ClassicGraphics::glare_radius, 0.04f, 0.65f},
     {"shaft_energy", &ClassicGraphics::shaft_energy, 0.0f, 0.3f},
     {"cloud_cover", &ClassicGraphics::cloud_cover, 0.0f, 1.0f},
     {"cloud_density", &ClassicGraphics::cloud_density, 0.0f, 1.0f},

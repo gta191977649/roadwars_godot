@@ -32,7 +32,7 @@ def main():
     output_dir = ROOT / 'build/startup-captures'
     output_dir.mkdir(exist_ok=True)
     def run(name, cwd, options, headless=True, expected=game, success=True):
-        command = [config['godot_executable'], '--path', str(project), '--script', 'res://startup_smoke_test.gd']
+        command = [config['godot_executable'], '--audio-driver', 'Dummy', '--path', str(project), '--script', 'res://startup_smoke_test.gd']
         if headless: command.append('--headless')
         command += ['--', '--no-debug-overlay', '--test-root=' + str(expected), '--test-fixture=' + str(fixture)] + options
         result = subprocess.run(command, cwd=cwd, capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=90)

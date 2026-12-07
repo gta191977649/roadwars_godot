@@ -21,7 +21,7 @@ class WeaponTrailPool {
         return rocket_ || screen_ ? "Textures/xxParticleFX.bmp" : "Textures/16ParticleFX.bmp";
     }
     bool uses_tire_atlas() const { return rocket_ || screen_; }
-    std::span<const std::array<Vec3, 3>> screen_triangles() const { return triangles_; }
+    std::span<const ParticleShape> screen_shapes() const { return shapes_; }
 
   private:
     Result advance_screen(float, bool, Vec3, float heading, ParticleRandom&);
@@ -30,7 +30,7 @@ class WeaponTrailPool {
     std::vector<float> animation_time_;
     std::vector<std::uint32_t> order_, uv_frame_;
     std::vector<bool> uv_valid_;
-    std::vector<std::array<Vec3, 3>> triangles_;
+    std::vector<ParticleShape> shapes_;
     Vec3 previous_{};
     float distance_{}, emission_time_{}, simulation_scale_{1};
     std::size_t next_slot_{};

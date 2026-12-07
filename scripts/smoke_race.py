@@ -4,7 +4,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
-from local_config import ROOT, game_directory, load_config, resolve_track
+from local_config import runtime_executable, ROOT, game_directory, load_config, resolve_track
 
 
 def main():
@@ -37,7 +37,7 @@ def main():
         if result.returncode or marker not in result.stdout:
             return 1
         return 0
-    executable = Path(load_config()['godot_executable'])
+    executable = runtime_executable()
     if os.name == 'nt':
         console = executable.with_name(executable.stem + '_console.exe')
         if console.is_file():
@@ -49,7 +49,7 @@ def main():
     capture = ROOT / 'build' / ('race_frontend.png' if args.frontend else 'race_camera.png' if args.camera else 'race_particles.png' if args.particles else ('race_preview.png' if args.preview else 'race_drive.png'))
     if not args.headless and not (args.music or args.audio or args.sfx or args.timing):
         capture.unlink(missing_ok=True)
-    command = [str(executable), '--path', str(ROOT / 'platform/godot/project'), '--script', 'res://' + script]
+    command = [str(executable), '--audio-driver', 'Dummy', '--path', str(ROOT / 'platform/godot/project'), '--script', 'res://' + script]
     if args.headless:
         command.append('--headless')
     command += ['--', '--no-debug-overlay', '--race-track=' + track, '--race-vehicle=Animal',

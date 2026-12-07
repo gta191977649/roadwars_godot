@@ -37,7 +37,7 @@ Result WeaponTrailPool::configure(std::string_view weapon, float scalar) {
         animation_time_.assign(capacity, 0);
         uv_frame_.assign(capacity, 0);
         uv_valid_.assign(capacity, false);
-        triangles_.assign(screen_ ? capacity : 0, {});
+        shapes_.assign(screen_ ? capacity : 0, {});
     } else {
         const bool excalibur = weapon == "The Excalibur";
         const auto settings = electron  ? ParticleSettings{false,
@@ -205,7 +205,7 @@ Result WeaponTrailPool::advance(float dt, bool emitting, Vec3 source, Vec3 veloc
 // RE-STUB: 93b4e4c301a5694b55e16977c2e52f4971bd9089659e3d58617c8af2368436c8:function:004fa69f
 // Undefined initial UV handled explicitly by atlas_frame.
 // RE-STUB: 93b4e4c301a5694b55e16977c2e52f4971bd9089659e3d58617c8af2368436c8:function:004fa9ea
-// Original evolving triangle geometry exposed; renderer remains external.
+// Original effect dimensions evolve here; triangle construction is host-owned.
 Result WeaponTrailPool::advance_screen(float dt, bool emitting, Vec3 source, float heading,
                                        ParticleRandom& random) {
     if (emitting) {
@@ -228,7 +228,7 @@ Result WeaponTrailPool::advance_screen(float dt, bool emitting, Vec3 source, flo
                 particle.active = true;
                 particle.color_argb = 0xff999999;
                 animation_time_[next_slot_] = 0;
-                triangles_[next_slot_] = {{{-.25f, -.75f, 0}, {-.25f, .25f, 0}, {.75f, .25f, 0}}};
+                shapes_[next_slot_] = {-.25f, -.75f, .25f, .75f};
                 if (particle.atlas_frame < 4) {
                     uv_valid_[next_slot_] = true;
                     uv_frame_[next_slot_] = particle.atlas_frame;
@@ -258,14 +258,12 @@ Result WeaponTrailPool::advance_screen(float dt, bool emitting, Vec3 source, flo
             uv_valid_[*entry] = true;
             uv_frame_[*entry] = particle.atlas_frame;
         }
-        auto& triangle = triangles_[*entry];
-        if (triangle[2].x < 12) {
-            triangle[0].x -= 6 * dt;
-            triangle[0].y -= 18 * dt;
-            triangle[1].x -= 6 * dt;
-            triangle[1].y += 6 * dt;
-            triangle[2].x += 18 * dt;
-            triangle[2].y += 6 * dt;
+        auto& shape = shapes_[*entry];
+        if (shape.right < 12) {
+            shape.left -= 6 * dt;
+            shape.bottom -= 18 * dt;
+            shape.top += 6 * dt;
+            shape.right += 18 * dt;
         }
         particle.position = {particle.position.x + particle.velocity.x * dt,
                              particle.position.y + particle.velocity.y * dt,

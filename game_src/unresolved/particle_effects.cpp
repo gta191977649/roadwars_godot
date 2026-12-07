@@ -26,28 +26,6 @@ ParticleSettings vehicle_spark_settings(float scalar) {
             static_cast<std::uint32_t>(0.1f * scalar),
             0.25f};
 }
-std::array<Vec3, 3> particle_triangle(float size) {
-    return {{{-0.25f * size, -0.75f * size, 0},
-             {-0.25f * size, 0.25f * size, 0},
-             {0.75f * size, 0.25f * size, 0}}};
-}
-// RE: 93b4e4c301a5694b55e16977c2e52f4971bd9089659e3d58617c8af2368436c8:function:005008cc
-std::array<std::array<float, 2>, 3> particle_atlas_uv(std::uint32_t frame) {
-    constexpr float a = 0.21799999475479126f, b = 0.609000027179718f;
-    constexpr float c = 0.39100000262260437f, d = 0.7820000052452087f;
-    switch (frame) {
-    case 0:
-        return {{{0, a}, {0, b}, {c, b}}};
-    case 1:
-        return {{{c, b}, {c, a}, {0, a}}};
-    case 2:
-        return {{{c, a}, {c, b}, {d, b}}};
-    case 3:
-        return {{{d, b}, {d, a}, {c, a}}};
-    default:
-        throw std::invalid_argument("Unknown original particle atlas frame");
-    }
-}
 Result ParticleEmitter::configure(ParticleSettings settings) {
     if (settings.capacity > 100000 || settings.atlas_choice < -4 || settings.atlas_choice > 3 ||
         !std::isfinite(settings.spread) || settings.spread < 0 || !std::isfinite(settings.size) ||
@@ -162,22 +140,6 @@ Result ParticleEmitter::advance(float dt, bool emitting, Vec3 position, Vec3 vel
     }
     active_ = active_count_ != 0;
     return Result::ok;
-}
-// RE: 93b4e4c301a5694b55e16977c2e52f4971bd9089659e3d58617c8af2368436c8:function:005007a1
-std::array<std::array<float, 2>, 3> tire_particle_atlas_uv(std::uint32_t frame) {
-    constexpr float a = 0.609000027179718f, b = 0.39100000262260437f, c = 0.7820000052452087f;
-    switch (frame) {
-    case 0:
-        return {{{0, a}, {0, 1}, {b, 1}}};
-    case 1:
-        return {{{b, 1}, {b, a}, {0, a}}};
-    case 2:
-        return {{{b, a}, {b, 1}, {c, 1}}};
-    case 3:
-        return {{{c, 1}, {c, a}, {b, a}}};
-    default:
-        throw std::invalid_argument("Unknown original tire particle atlas frame");
-    }
 }
 // RE-STUB: 93b4e4c301a5694b55e16977c2e52f4971bd9089659e3d58617c8af2368436c8:function:00506485
 Result TireParticleEmitter::configure(float scalar, ParticleRandom& random) {

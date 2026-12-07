@@ -1,4 +1,4 @@
-#include "game_src/unresolved/frontend_video.hpp"
+#include "platform/godot/presentation/frontend_video.hpp"
 #include <algorithm>
 #include <cassert>
 #include <cmath>

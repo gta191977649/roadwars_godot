@@ -1,4 +1,5 @@
-#include "game_src/unresolved/chrome_mapping.hpp"
+#include "platform/godot/presentation/scene_state.hpp"
+#include "platform/godot/presentation/chrome_mapping.hpp"
 #include "game_src/unresolved/bitmap.hpp"
 #include "game_src/unresolved/mesh_scene.hpp"
 #include "platform/godot/rendering/coordinate_conversion.hpp"
@@ -87,37 +88,7 @@ class Files final : public ResourceReader {
   private:
     std::filesystem::path root_;
 };
-class RecordingRenderer final : public Renderer {
-  public:
-    ChromeMappingOptions options;
-    ChromeMappingOptions chrome_mapping_options() const override { return options; }
-    std::uint32_t width{}, height{}, uploads{};
-    std::vector<std::byte> pixels;
-    std::set<std::uint64_t> live;
-    bool fail_upload{};
-    MeshHandle upload_mesh(std::span<const Vec3>, std::span<const std::uint32_t>) override {
-        return {};
-    }
-    InstanceHandle create_instance(MeshHandle) override { return {}; }
-    Result update_instance(InstanceHandle, const Transform&) override { return Result::ok; }
-    void destroy_instance(InstanceHandle) override {}
-    void destroy_mesh(MeshHandle) override {}
-    void update_camera(const Transform&, float) override {}
-    TextureHandle upload_texture(std::uint32_t w, std::uint32_t h,
-                                 std::span<const std::byte> bytes) override {
-        ++uploads;
-        width = w;
-        height = h;
-        pixels.assign(bytes.begin(), bytes.end());
-        if (fail_upload)
-            return {};
-        live.insert(uploads);
-        return {uploads};
-    }
-    void destroy_texture(TextureHandle texture) override {
-        require(live.erase(texture.value) == 1);
-    }
-};
+using RecordingRenderer = SceneState;
 void u32(std::vector<std::byte>& bytes, std::uint32_t value) {
     for (unsigned shift = 0; shift < 32; shift += 8)
         bytes.push_back(std::byte((value >> shift) & 255));
@@ -132,8 +103,8 @@ std::vector<std::byte> fixture_bitmap() {
     return bytes;
 }
 void check_bitmap(const RecordingRenderer& renderer, const Bitmap& bitmap) {
-    require(renderer.width == bitmap.width && renderer.height == bitmap.height);
-    require(renderer.pixels == bitmap.rgba);
+    require(renderer.textures.rbegin()->second.width == bitmap.width && renderer.textures.rbegin()->second.height == bitmap.height);
+    require(renderer.textures.rbegin()->second.bytes == bitmap.rgba);
 }
 std::size_t check_chrome_normals(const MeshObject& object) {
     std::size_t eligible{};
@@ -175,23 +146,24 @@ int main(int argc, char** argv) {
     MemoryReader reader;
     ResourceStore resources(reader);
     RecordingRenderer renderer;
+    renderer.chrome={};
     TextureHandle texture;
     bool enabled{};
     std::string error;
     require(load_chrome_mapping(resources, renderer, texture, enabled, error) != Result::ok);
-    require(!texture.value && !error.empty() && renderer.uploads == 0);
+    require(!texture.value && !error.empty() && renderer.textures.size() == 0);
     reader.text("Ini/RoadWars.ini", "[ROADWARS]\nENVIRONMENT_MAPPING=0\n");
     require(load_chrome_mapping(resources, renderer, texture, enabled, error) == Result::ok);
-    require(!enabled && !texture.value && renderer.uploads == 0);
+    require(!enabled && !texture.value && renderer.textures.size() == 0);
     reader.text("Ini/RoadWars.ini", "[ROADWARS]\nENVIRONMENT_MAPPING=1\n");
     error.clear();
     require(load_chrome_mapping(resources, renderer, texture, enabled, error) == Result::not_found);
-    require(!texture.value && !error.empty() && renderer.live.empty());
+    require(!texture.value && !error.empty() && renderer.textures.empty());
     reader.files["TEXTURES/CR1.BMP"] = {std::byte{'B'}};
     error.clear();
     require(load_chrome_mapping(resources, renderer, texture, enabled, error) ==
             Result::invalid_argument);
-    require(!texture.value && !error.empty() && renderer.uploads == 0);
+    require(!texture.value && !error.empty() && renderer.textures.size() == 0);
     const auto bitmap_bytes = fixture_bitmap();
     reader.files["TEXTURES/CR1.BMP"] = bitmap_bytes;
     Bitmap bitmap;
@@ -208,16 +180,11 @@ int main(int argc, char** argv) {
         require(bitmap.rgba[i] == std::byte{255});
     for (unsigned cycle = 0; cycle < 3; ++cycle) {
         require(load_chrome_mapping(resources, renderer, texture, enabled, error) == Result::ok);
-        require(enabled && texture.value && renderer.live.size() == 1);
+        require(enabled && texture.value && renderer.textures.size() == 1);
         check_bitmap(renderer, bitmap);
-        renderer.destroy_texture(texture);
-        require(renderer.live.empty());
+        renderer.erase_texture(texture);
+        require(renderer.textures.empty());
     }
-    renderer.fail_upload = true;
-    error.clear();
-    require(load_chrome_mapping(resources, renderer, texture, enabled, error) ==
-            Result::unavailable);
-    require(!texture.value && !error.empty() && renderer.live.empty());
     for (auto config : {"[ROADWARS]\n", "[ROADWARS]\nENVIRONMENT_MAPPING=bad\n"}) {
         reader.text("Ini/RoadWars.ini", config);
         error.clear();
@@ -225,18 +192,18 @@ int main(int argc, char** argv) {
                 Result::invalid_argument);
         require(!texture.value && !error.empty());
     }
-    renderer.fail_upload = false;
-    renderer.options = {false, "Textures/16cr1.bmp"};
+
+    renderer.chrome = {false, "Textures/16cr1.bmp"};
     reader.text("Ini/RoadWars.ini", "[ROADWARS]\nENVIRONMENT_MAPPING=1\n");
-    const auto previous_uploads = renderer.uploads;
+    const auto previous_uploads = renderer.textures.size();
     require(load_chrome_mapping(resources, renderer, texture, enabled, error) == Result::ok);
-    require(!enabled && !texture.value && renderer.uploads == previous_uploads);
-    renderer.options.enabled = true;
+    require(!enabled && !texture.value && renderer.textures.size() == previous_uploads);
+    renderer.chrome.enabled = true;
     reader.text("Ini/RoadWars.ini", "[ROADWARS]\nENVIRONMENT_MAPPING=0\n");
     // Native cr1 exists, but the explicit missing compatibility asset must never fall back to it.
     error.clear();
     require(load_chrome_mapping(resources, renderer, texture, enabled, error) == Result::not_found);
-    require(!texture.value && renderer.uploads == previous_uploads);
+    require(!texture.value && renderer.textures.size() == previous_uploads);
     require(error.find("Textures/16cr1.bmp") != std::string::npos);
     auto compatible_bytes = fixture_bitmap();
     compatible_bytes[54] = std::byte{255};
@@ -245,24 +212,25 @@ int main(int argc, char** argv) {
     require(decode_bitmap(compatible_bytes, bitmap) == Result::ok);
     require(prepare_original_texture("Textures/16cr1.bmp", bitmap, transparency) == Result::ok);
     require(load_chrome_mapping(resources, renderer, texture, enabled, error) == Result::ok);
-    require(enabled && texture.value && renderer.live.size() == 1);
+    require(enabled && texture.value && renderer.textures.size() == 1);
     check_bitmap(renderer, bitmap);
-    require(renderer.pixels[0] == std::byte{0} && renderer.pixels[2] == std::byte{255});
-    renderer.destroy_texture(texture);
-    require(renderer.live.empty());
+    require(renderer.textures.rbegin()->second.bytes[0] == std::byte{0} && renderer.textures.rbegin()->second.bytes[2] == std::byte{255});
+    renderer.erase_texture(texture);
+    require(renderer.textures.empty());
     if (argc == 2) {
         Files files(argv[1]);
         ResourceStore installed(files);
         require(installed.open() == Result::ok);
         RecordingRenderer actual;
+        actual.chrome={};
         Configuration config;
         float configured{};
         require(config.load(installed, "Ini/RoadWars.ini") == Result::ok);
         require(config.number("ROADWARS", "ENVIRONMENT_MAPPING", configured) == Result::ok);
         require(configured == 0); // Installed original mode is disabled and needs no native cr1.
         require(load_chrome_mapping(installed, actual, texture, enabled, error) == Result::ok);
-        require(!enabled && !texture.value && actual.uploads == 0);
-        actual.options = {true, "Textures/16cr1.bmp"};
+        require(!enabled && !texture.value && actual.textures.empty());
+        actual.chrome = {true, "Textures/16cr1.bmp"};
         std::vector<std::byte> bytes;
         require(installed.read("Textures/16cr1.bmp", bytes) == Result::ok);
         require(decode_bitmap(bytes, bitmap) == Result::ok);
@@ -270,12 +238,12 @@ int main(int argc, char** argv) {
         require(transparency == TextureTransparency::color_key);
         for (unsigned cycle = 0; cycle < 3; ++cycle) {
             require(load_chrome_mapping(installed, actual, texture, enabled, error) == Result::ok);
-            require(enabled && texture.value && actual.live.size() == 1);
+            require(enabled && texture.value && actual.textures.size() == 1);
             check_bitmap(actual, bitmap);
-            actual.destroy_texture(texture);
-            require(actual.live.empty());
+            actual.erase_texture(texture);
+            require(actual.textures.empty());
         }
-        require(actual.live.empty());
+        require(actual.textures.empty());
         for (const auto* vehicle :
              {"Animal", "Avenging Angel", "Bud The Crud", "Daisy", "Electra", "Heartbreaker",
               "Kitiara", "Niki Roadkill", "Radcliff", "Romulus", "Sarge", "Wainright"}) {

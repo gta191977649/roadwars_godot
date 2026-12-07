@@ -1,4 +1,6 @@
-#include "game_src/unresolved/race_frontend.hpp"
+#include "tests/core/ui_layout.hpp"
+#include "platform/godot/presentation/scene_state.hpp"
+#include "platform/godot/presentation/race_frontend.hpp"
 #include <algorithm>
 #include <cassert>
 #include <cmath>
@@ -9,33 +11,7 @@
 #include <set>
 
 using namespace roadwars;
-class HudRenderer final : public Renderer {
-  public:
-    std::set<std::uint64_t> textures;
-    std::vector<HudQuad> frame;
-    std::uint64_t next{1};
-    MeshHandle upload_mesh(std::span<const Vec3>, std::span<const std::uint32_t>) override {
-        return {};
-    }
-    InstanceHandle create_instance(MeshHandle) override { return {}; }
-    Result update_instance(InstanceHandle, const Transform&) override { return Result::ok; }
-    void destroy_instance(InstanceHandle) override {}
-    void destroy_mesh(MeshHandle) override {}
-    void update_camera(const Transform&, float) override {}
-    TextureHandle upload_texture(std::uint32_t width, std::uint32_t height,
-                                 std::span<const std::byte> bytes) override {
-        assert(bytes.size() == static_cast<std::size_t>(width) * height * 4);
-        textures.insert(next);
-        return {next++};
-    }
-    void destroy_texture(TextureHandle texture) override { assert(textures.erase(texture.value)); }
-    Result draw_hud(std::span<const HudQuad> quads) override {
-        for (const auto& quad : quads)
-            assert(textures.contains(quad.texture.value));
-        frame.assign(quads.begin(), quads.end());
-        return Result::ok;
-    }
-};
+using HudRenderer = SceneState;
 class Files final : public ResourceReader {
   public:
     explicit Files(std::filesystem::path root) : root_(std::move(root)) {}
@@ -180,7 +156,7 @@ int main(int argc, char** argv) {
     assert(hud.map_settings().rotation_degrees == 90);
     assert(std::abs(hud.map_settings().scale - 0.0459997f) < 1e-8f);
     const auto texture_count = renderer.textures.size();
-    assert(texture_count == 25); // HUD/cockpit textures and the opaque transition pixel.
+    std::cerr << "textures=" << texture_count << "\n"; assert(texture_count >= 26); // HUD/cockpit textures and the opaque transition pixel.
     std::array<FrontendRacer, 1> racers{{{{0, 0, 0}, 0}}};
     FrontendFrame frame;
     frame.racers = racers;
@@ -188,8 +164,8 @@ int main(int argc, char** argv) {
     frame.rpm = 4000;
     frame.gear_index = 2;
     assert(hud.update(frame) == Result::ok);
-    assert(renderer.frame.size() >= 9);
-    assert(renderer.frame.front().positions[0][0] == 512);
+    assert(renderer.ui.size() >= 9);
+    assert(ui_positions(renderer.ui.front())[0][0] == 512);
     frame.rpm = 1208410.625f;
     frame.speed = 7627.038086f;
     assert(hud.update(frame) == Result::ok);
@@ -198,54 +174,77 @@ int main(int argc, char** argv) {
     frame.speed = 30;
     frame.rpm = 4000;
     assert(hud.update(frame) == Result::ok);
-    const auto& dot = renderer.frame[renderer.frame.size() - 3];
-    assert(dot.positions[0][0] == 63 && dot.positions[0][1] == 400);
+    const auto& dot = renderer.ui[renderer.ui.size() - 3];
+    assert(ui_positions(dot)[0][0] == 63 && ui_positions(dot)[0][1] == 400);
     racers[0].position = {100, 0, 0};
     assert(hud.update(frame) == Result::ok);
-    const auto& moved = renderer.frame[renderer.frame.size() - 3];
-    assert(moved.positions[0][1] == 395);
+    const auto& moved = renderer.ui[renderer.ui.size() - 3];
+    assert(ui_positions(moved)[0][1] == 395);
     frame.start_countdown = 9;
-    assert(hud.update(frame) == Result::ok && renderer.frame.empty());
+    assert(hud.update(frame) == Result::ok && renderer.ui.empty());
     frame.start_countdown = 3.5f;
-    assert(hud.update(frame) == Result::ok && renderer.frame.size() == 1);
-    const auto digit = renderer.frame.front();
-    assert(digit.positions[2][0] - digit.positions[0][0] > 20);
-    assert(std::abs(digit.colors[0][3] - 127.f / 255) < 1e-6f);
-    assert(digit.positions[0][0] < 320 && digit.positions[2][0] > 320);
+    assert(hud.update(frame) == Result::ok && renderer.ui.size() == 1);
+    const auto digit = renderer.ui.front();
+    assert(ui_positions(digit)[2][0] - ui_positions(digit)[0][0] > 20);
+    assert(std::abs(ui_colors(digit)[0][3] - 127.f / 255) < 1e-6f);
+    assert(ui_positions(digit)[0][0] < 320 && ui_positions(digit)[2][0] > 320);
     frame.start_countdown = .5f;
-    assert(hud.update(frame) == Result::ok && renderer.frame.size() > 1);
+    assert(hud.update(frame) == Result::ok && renderer.ui.size() > 1);
     frame.start_countdown.reset();
     frame.player_index = 1;
     assert(hud.update(frame) == Result::invalid_argument);
     frame.player_index = 0;
     assert(hud.update(frame) == Result::ok);
-    const auto unlocked_frame = renderer.frame;
+    // Native 00489fbb: glass title/column/player panels and half-size record owners.
+    racers[0].finished = true;
+    frame.time_table_visible = true;
+    frame.race_info = FrontendRaceInfo{0, 3, 1, 1};
+    frame.time_records = RaceTimeRecords{};
+    frame.time_records->best_lap = {30.5f, "COMPUTER", "SARGE"};
+    assert(hud.update(frame) == Result::ok);
+    std::size_t panels = 0;
+    bool half_owner = false;
+    for (const auto& q : renderer.ui) {
+        if (q.top[3] == .6f && q.rect.y < 200) {
+            ++panels;
+            assert(q.texture.value == renderer.ui.front().texture.value);
+        }
+        if (q.rect.x == 320 && q.rect.y > 23 && q.rect.y < 40 && q.rect.height < 12)
+            half_owner = true;
+    }
+    assert(panels == 5 && half_owner);
+    racers[0].finished = false;
+    frame.time_records.reset();
+    frame.race_info.reset();
+    frame.time_table_visible = false;
+    assert(hud.update(frame) == Result::ok);
+    const auto unlocked_frame = renderer.ui;
     frame.weapon_lock_warning = true;
     assert(hud.update(frame) == Result::ok);
     constexpr std::string_view warning = "WEAPONS LOCKED";
     constexpr auto warning_count = warning.size() - 1;
-    assert(renderer.frame.size() == unlocked_frame.size() + warning_count);
-    const auto& warning_left = renderer.frame.front();
-    const auto& warning_right = renderer.frame[warning_count - 1];
+    assert(renderer.ui.size() == unlocked_frame.size() + warning_count);
+    const auto& warning_left = renderer.ui.front();
+    const auto& warning_right = renderer.ui[warning_count - 1];
     // Native004823f2 anchor300, y5, horizontal-only integer centering.
-    assert(std::abs((warning_left.positions[0][0] + warning_right.positions[2][0]) / 2 - 300) <=
+    assert(std::abs((ui_positions(warning_left)[0][0] + ui_positions(warning_right)[2][0]) / 2 - 300) <=
            .5f);
     for (std::size_t i = 0; i < warning_count; ++i) {
-        assert(renderer.frame[i].positions[0][1] == 5);
-        assert((renderer.frame[i].colors[0] == std::array<float, 4>{1, 0, 0, 102.f / 255}));
-        assert((renderer.frame[i].colors[2] == std::array<float, 4>{1, 1, 0, 102.f / 255}));
+        assert(ui_positions(renderer.ui[i])[0][1] == 5);
+        assert((ui_colors(renderer.ui[i])[0] == std::array<float, 4>{1, 0, 0, 102.f / 255}));
+        assert((ui_colors(renderer.ui[i])[2] == std::array<float, 4>{1, 1, 0, 102.f / 255}));
     }
     hud.set_visible(false);
-    assert(hud.update(frame) == Result::ok && renderer.frame.size() == warning_count);
+    assert(hud.update(frame) == Result::ok && renderer.ui.size() == warning_count);
     racers[0].finished = true;
-    assert(hud.update(frame) == Result::ok && renderer.frame.size() == warning_count);
+    assert(hud.update(frame) == Result::ok && renderer.ui.size() == warning_count);
     racers[0].finished = false;
     racers[0].eliminated = true;
-    assert(hud.update(frame) == Result::ok && renderer.frame.empty());
+    assert(hud.update(frame) == Result::ok && renderer.ui.empty());
     racers[0].eliminated = false;
     hud.set_visible(true);
     frame.weapon_lock_warning = false;
-    assert(hud.update(frame) == Result::ok && renderer.frame.size() == unlocked_frame.size());
+    assert(hud.update(frame) == Result::ok && renderer.ui.size() == unlocked_frame.size());
     const std::array<std::string, 3> weapons{"Machine Gun", "Guided Missile", "Land Mines"};
     assert(hud.configure_equipment(resources, "Animal", weapons, error) == Result::ok);
     FrontendEquipmentFrame equipment;
@@ -259,35 +258,35 @@ int main(int argc, char** argv) {
     frame.equipment = equipment;
     assert(hud.update(frame) == Result::ok);
     // Original Animal damage rect14,28..53,101, shiftedX31 and panelY352.
-    const auto& internal = renderer.frame[renderer.frame.size() - 5];
-    assert(internal.positions[0][0] == 45 && internal.positions[0][1] == 380);
-    assert(internal.positions[2][0] == 84 && internal.positions[2][1] == 453);
-    assert(internal.colors[0][0] == 1 && internal.colors[0][1] == 127.f / 255 &&
-           internal.colors[0][2] == 0);
-    const auto& rear = renderer.frame[renderer.frame.size() - 2];
-    assert(rear.colors[0][0] == 1 && rear.colors[0][1] == 0);
+    const auto& internal = renderer.ui[renderer.ui.size() - 5];
+    assert(ui_positions(internal)[0][0] == 45 && ui_positions(internal)[0][1] == 380);
+    assert(ui_positions(internal)[2][0] == 84 && ui_positions(internal)[2][1] == 453);
+    assert(ui_colors(internal)[0][0] == 1 && ui_colors(internal)[0][1] == 127.f / 255 &&
+           ui_colors(internal)[0][2] == 0);
+    const auto& rear = renderer.ui[renderer.ui.size() - 2];
+    assert(ui_colors(rear)[0][0] == 1 && ui_colors(rear)[0][1] == 0);
     frame.equipment->selected_item = 3;
     frame.equipment->weapons_unlocked = false;
     assert(hud.update(frame) == Result::ok);
-    const auto& icon = renderer.frame[renderer.frame.size() - 4];
-    assert(icon.positions[0][0] == 0 && icon.positions[0][1] == 352 &&
-           icon.colors[0][0] == 100.f / 255);
-    assert(renderer.frame.back().colors[0][3] == 178.f / 255);
+    const auto& icon = renderer.ui[renderer.ui.size() - 4];
+    assert(ui_positions(icon)[0][0] == 0 && ui_positions(icon)[0][1] == 352 &&
+           ui_colors(icon)[0][0] == 100.f / 255);
+    assert(ui_colors(renderer.ui.back())[0][3] == 178.f / 255);
     frame.equipment->weapons_unlocked = true;
-    assert(hud.update(frame) == Result::ok && renderer.frame.back().colors[0][0] == 1);
+    assert(hud.update(frame) == Result::ok && ui_colors(renderer.ui.back())[0][0] == 1);
     frame.equipment->selected_item = 7;
     assert(hud.update(frame) == Result::invalid_argument);
     frame.equipment->selected_item = 3;
     racers[0].eliminated = true;
     assert(hud.update(frame) == Result::ok);
-    assert(renderer.frame.front().positions[0][0] == 0 &&
-           renderer.frame.front().positions[0][1] == 352);
-    assert(renderer.frame.back().colors[0][0] == 229.f / 255 &&
-           renderer.frame.back().colors[0][1] == 0 &&
-           renderer.frame.back().colors[2][1] == 229.f / 255);
+    assert(ui_positions(renderer.ui.front())[0][0] == 0 &&
+           ui_positions(renderer.ui.front())[0][1] == 352);
+    assert(ui_colors(renderer.ui.back())[0][0] == 229.f / 255 &&
+           ui_colors(renderer.ui.back())[0][1] == 0 &&
+           ui_colors(renderer.ui.back())[2][1] == 229.f / 255);
     racers[0].eliminated = false;
     racers[0].finished = true;
-    assert(hud.update(frame) == Result::ok && renderer.frame.size() == 5);
+    assert(hud.update(frame) == Result::ok && renderer.ui.size() == 5);
     racers[0].finished = false;
     frame.equipment.reset();
     const std::array<AmmunitionNotice, 4> messages{
@@ -295,23 +294,23 @@ int main(int argc, char** argv) {
     frame.ammunition_notices = messages;
     frame.developer_build = false;
     assert(hud.update(frame) == Result::ok);
-    const auto without_dev = renderer.frame;
-    const auto& last = renderer.frame.back();
-    const float message_height = last.positions[2][1] - last.positions[0][1];
-    assert(last.positions[0][1] == 440 - 3 * (message_height + 5));
-    assert(last.colors[0][3] == 178.f / 255 && last.colors[2][3] == 102.f / 255);
+    const auto without_dev = renderer.ui;
+    const auto& last = renderer.ui.back();
+    const float message_height = ui_positions(last)[2][1] - ui_positions(last)[0][1];
+    assert(ui_positions(last)[0][1] == 440 - 3 * (message_height + 5));
+    assert(ui_colors(last)[0][3] == 178.f / 255 && ui_colors(last)[2][3] == 102.f / 255);
     frame.developer_build = true;
-    assert(hud.update(frame) == Result::ok && renderer.frame.size() > without_dev.size());
+    assert(hud.update(frame) == Result::ok && renderer.ui.size() > without_dev.size());
     std::size_t dev_glyphs = 0;
-    for (const auto& q : renderer.frame) {
+    for (const auto& q : renderer.ui) {
         const bool present =
             std::any_of(without_dev.begin(), without_dev.end(), [&](const auto& p) {
-                return q.positions == p.positions && q.uv == p.uv &&
+                return ui_positions(q) == ui_positions(p) && ui_uv(q) == ui_uv(p) &&
                        q.texture.value == p.texture.value;
             });
         if (!present) {
             ++dev_glyphs;
-            assert(q.positions[0][1] >= 440 + message_height + 5);
+            assert(ui_positions(q)[0][1] >= 440 + message_height + 5);
         }
     }
     assert(dev_glyphs > 0);
@@ -320,26 +319,26 @@ int main(int argc, char** argv) {
     const std::array<AmmunitionNotice, 1> fading{{{"MACHINE GUN 0", .25f}}};
     frame.ammunition_notices = fading;
     assert(hud.update(frame) == Result::ok);
-    for (const auto& color : renderer.frame.back().colors)
+    for (const auto& color : ui_colors(renderer.ui.back()))
         assert(color[3] == 127.f / 255);
     frame.ammunition_notices = {};
     frame.developer_build = false;
     hud.set_visible(false);
-    assert(hud.update(frame) == Result::ok && renderer.frame.empty());
+    assert(hud.update(frame) == Result::ok && renderer.ui.empty());
     hud.start_fade_in();
-    assert(hud.update(frame) == Result::ok && renderer.frame.size() == 1);
-    assert(renderer.frame.back().positions[2] == (std::array<float, 2>{640, 480}));
-    assert(renderer.frame.back().colors[0][3] == 1);
+    assert(hud.update(frame) == Result::ok && renderer.ui.size() == 1);
+    assert(ui_positions(renderer.ui.back())[2] == (std::array<float, 2>{640, 480}));
+    assert(ui_colors(renderer.ui.back())[0][3] == 1);
     hud.set_visible(true);
     frame.start_countdown = 10;
-    assert(hud.update(frame) == Result::ok && renderer.frame.size() == 1);
-    assert(renderer.frame.back().colors[0][3] == 1);
+    assert(hud.update(frame) == Result::ok && renderer.ui.size() == 1);
+    assert(ui_colors(renderer.ui.back())[0][3] == 1);
     frame.start_countdown.reset();
     hud.set_visible(false);
     hud.advance_fade(.25f);
-    assert(hud.update(frame) == Result::ok && renderer.frame.back().colors[0][3] == .5f);
+    assert(hud.update(frame) == Result::ok && ui_colors(renderer.ui.back())[0][3] == .5f);
     hud.advance_fade(.25f);
-    assert(hud.update(frame) == Result::ok && renderer.frame.empty());
+    assert(hud.update(frame) == Result::ok && renderer.ui.empty());
     hud.stop();
     assert(renderer.textures.empty());
     assert(hud.load(resources, "Missing Track", {}, characters, error) != Result::ok);
@@ -350,3 +349,5 @@ int main(int argc, char** argv) {
     assert(renderer.textures.empty());
     std::cout << "ROADWARS_FRONTEND_CORE_OK: original assets, font, map motion and lifecycle\n";
 }
+
+

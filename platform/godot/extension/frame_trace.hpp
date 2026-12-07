@@ -3,19 +3,41 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <godot_cpp/classes/time.hpp>
 #include <string>
 #include <string_view>
-#include <vector>
 #include <utility>
-#include <godot_cpp/classes/time.hpp>
+#include <vector>
 
 namespace roadwars {
 enum class FrameStage : std::size_t {
-    debug_snapshot, overlay, display_poll, dpi_poll, simulation, presentation,
-    race_logic, combat_visuals, skid_upload, audio, count
+    debug_snapshot,
+    overlay,
+    display_poll,
+    dpi_poll,
+    simulation,
+    presentation,
+    race_logic,
+    combat_visuals,
+    skid_upload,
+    audio,
+    scene_sync,
+    bridge_publish,
+    native_interpolation,
+    ground_contacts,
+    water_updates,
+    count
 };
 enum class FrameResource : std::size_t {
-    mesh, instance, texture, material, particles, audio_voice, file_read, ui_item, count
+    mesh,
+    instance,
+    texture,
+    material,
+    particles,
+    audio_voice,
+    file_read,
+    ui_item,
+    count
 };
 struct FrameTraceRecord {
     std::uint64_t frame{}, start_usec{}, interval_usec{}, total_usec{}, ticks{}, probe_usec{};
@@ -47,6 +69,7 @@ class FrameStageTimer {
             record_->stages[static_cast<std::size_t>(stage_)] +=
                 godot::Time::get_singleton()->get_ticks_usec() - start_;
     }
+
   private:
     FrameTraceRecord* record_{};
     FrameStage stage_;
@@ -55,7 +78,10 @@ class FrameStageTimer {
 class FrameTrace {
   public:
     static constexpr std::size_t kCapacity = 8192;
-    void enable() { records_.reserve(kCapacity); enabled_ = true; }
+    void enable() {
+        records_.reserve(kCapacity);
+        enabled_ = true;
+    }
     bool enabled() const { return enabled_; }
     void append(FrameTraceRecord record) {
         if (records_.size() < kCapacity)
@@ -67,6 +93,7 @@ class FrameTrace {
     const std::vector<FrameTraceRecord>& records() const { return records_; }
     std::size_t offset() const { return records_.size() == kCapacity ? next_ : 0; }
     std::uint64_t last_start{};
+
   private:
     bool enabled_{};
     std::vector<FrameTraceRecord> records_;
@@ -95,6 +122,7 @@ class FrameTraceScope {
         trace_.append(std::move(record));
     }
     FrameTraceRecord record;
+
   private:
     FrameTrace& trace_;
     FrameTraceRecord* previous_{};

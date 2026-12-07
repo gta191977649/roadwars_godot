@@ -81,7 +81,8 @@ func run_test() -> void:
     await capture("summary_start")
     host.queue_free()
     await process_frame
-    await create_timer(.1).timeout
+    # Dummy audio mixing also needs time to retire native playback references.
+    await create_timer(.2).timeout
     if not failed:
         print("ROADWARS_FRONTEND_STYLE_SMOKE_OK: original notice/hitbox, Track, Summary and icon transition")
         quit(0)

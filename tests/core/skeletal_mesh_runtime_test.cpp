@@ -1,3 +1,4 @@
+#include "platform/godot/presentation/visual_geometry.hpp"
 #include "game_src/unresolved/skeletal_mesh_runtime.hpp"
 #include <bit>
 #include <cassert>
@@ -62,17 +63,17 @@ int main() {
     assert(runtime.advance(0) == Result::unavailable);
     assert(runtime.decode(mesh, animation, error) == Result::ok);
     assert(runtime.bone_count() == 2 && runtime.frame_count() == 2 && runtime.frame() == 0);
-    assert(runtime.geometry().texture == texture && runtime.geometry().indices.size() == 3);
-    assert(runtime.geometry().positions[0].x == 10);
-    assert(runtime.geometry().positions[2].x == 2 && runtime.geometry().positions[2].y == 32);
-    assert(runtime.geometry().normals[2].y == 1 && runtime.geometry().uv[2].x == .25f);
+    assert(skeletal_geometry(runtime).texture == texture && skeletal_geometry(runtime).indices.size() == 3);
+    assert(skeletal_geometry(runtime).positions[0].x == 10);
+    assert(skeletal_geometry(runtime).positions[2].x == 2 && skeletal_geometry(runtime).positions[2].y == 32);
+    assert(skeletal_geometry(runtime).normals[2].y == 1 && skeletal_geometry(runtime).uv[2].x == .25f);
     assert(runtime.advance(.05f) == Result::ok && runtime.frame() == 0);
     assert(runtime.advance(.05f) == Result::ok && runtime.frame() == 1);
-    assert(runtime.geometry().positions[0].x == 20 && runtime.geometry().positions[2].y == 42);
+    assert(skeletal_geometry(runtime).positions[0].x == 20 && skeletal_geometry(runtime).positions[2].y == 42);
     assert(runtime.advance(10) == Result::ok && runtime.frame() == 0);   // At most one frame.
     assert(runtime.advance(.01f) == Result::ok && runtime.frame() == 0); // Dropped remainder.
     runtime.reset();
-    assert(runtime.frame() == 0 && runtime.geometry().positions[0].x == 10);
+    assert(runtime.frame() == 0 && skeletal_geometry(runtime).positions[0].x == 10);
     assert(runtime.advance(-1) == Result::invalid_argument);
     auto truncated = animation;
     truncated.pop_back();

@@ -5,7 +5,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
-from local_config import game_directory
+from local_config import runtime_executable, game_directory
 from stage_godot_validation import stage_project
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -39,7 +39,7 @@ def main():
     script = 'frontend_style_smoke_test' if args.style else 'season_menu_smoke_test' if args.season or args.season_load else 'garage_ui_smoke_test' if args.garage_ui else 'replay_smoke_test' if args.replay else 'title_attract_smoke_test' if args.attract else 'race_menu_smoke_test' if args.races else 'menu_smoke_test'
     if not (args.project_dir / 'project.godot').is_file():
         raise ValueError('Validation project must contain project.godot')
-    command = [config['godot_executable'], '--path', str(args.project_dir.resolve()),
+    command = [str(runtime_executable()), '--audio-driver', 'Dummy', '--path', str(args.project_dir.resolve()),
                '--script', 'res://' + script + '.gd']
     if args.driver:
         command += ['--rendering-driver', args.driver, '--rendering-method',

@@ -1,3 +1,4 @@
+#include "platform/godot/presentation/visual_geometry.hpp"
 #include "game_src/unresolved/weapon_trails.hpp"
 #include <cassert>
 #include <cmath>
@@ -83,7 +84,7 @@ int main() {
     assert(std::abs(screen.particles()[0].remaining_life - 1.996f) < .0001f);
     assert(screen.particles()[0].velocity.x < -.33f);
     assert(std::abs(screen.particles()[0].velocity.y - .09f) < .0001f);
-    assert(std::abs(screen.screen_triangles()[0][2].x - 1.11f) < .0001f);
+    assert(std::abs(particle_geometry(screen.screen_shapes()[0])[2].x - 1.11f) < .0001f);
     assert(screen.advance(.5f, true, {}, {}, borrowed, 0) == Result::ok);
     assert(screen.active_count() == 2 && draws == 4);
     assert(screen.draw_order()[0] == 1 && screen.particles()[1].velocity.x > .33f);

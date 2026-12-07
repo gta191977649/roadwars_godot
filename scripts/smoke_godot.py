@@ -26,12 +26,12 @@ def main():
     version = subprocess.check_output([executable, '--version'], text=True).strip()
     if not version.startswith('4.7.2.'):
         raise ValueError('Godot 4.7.2 required, found ' + version)
-    imported = subprocess.run([executable, '--headless', '--path', str(project), '--editor', '--import', '--quit'], **options)
+    imported = subprocess.run([executable, '--headless', '--audio-driver', 'Dummy', '--path', str(project), '--editor', '--import', '--quit'], **options)
     print(imported.stdout, imported.stderr)
     if imported.returncode or 'ERROR:' in imported.stderr:
         return 1
     capture = ROOT / ('build/fog_smoke.png' if args.fog else 'build/godot_smoke.png')
-    command = [executable, '--path', str(project), '--script', 'res://' + ('fog_smoke_test.gd' if args.fog else 'smoke_test.gd')]
+    command = [executable, '--audio-driver', 'Dummy', '--path', str(project), '--script', 'res://' + ('fog_smoke_test.gd' if args.fog else 'smoke_test.gd')]
     if args.headless:
         command.append('--headless')
     command += ['--', '--diagnostic', '--no-debug-overlay', '--capture=' + str(capture)]

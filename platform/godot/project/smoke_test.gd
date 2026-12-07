@@ -39,7 +39,7 @@ func run_test() -> void:
                     quit(1)
                     return
         if colored_pixels < 100:
-            push_error("RenderingServer triangle not visible: %d pixels in %s" % [colored_pixels, image.get_size()])
+            push_error("Native scene triangle not visible: %d pixels in %s" % [colored_pixels, image.get_size()])
             quit(1)
             return
         print("Visible triangle pixels: ", colored_pixels)

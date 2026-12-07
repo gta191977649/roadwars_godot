@@ -26,6 +26,85 @@ func capture(camera: Camera3D, out: String, label: String) -> bool:
     print("POSE ", label, " ", camera.global_transform)
     return root.get_texture().get_image().save_png(out.path_join(label + ".png")) == OK
 
+# Secondary views target real upward-facing triangles, using the nearest one
+# to the surveyed road camera so a renamed or absent material fails the check.
+const SECONDARY = {
+    "badlands": "woodroad", "city assault": "cobblestone", "coliseum": "mettunflr",
+    "dark forest": "rddrk", "frozen valley": "icrdbrdg", "jackknife": "ground",
+    "mountain run": "gravel", "mystic canyon": "sand", "rwa speedway": "grass",
+    "sidewinder": "dsand", "underground": "statflr", "venom beach": "sand"
+}
+
+func surface_target(world: Node3D, refs: Dictionary, origin: Vector3) -> Vector3:
+    var best := Vector3.INF
+    var best_distance := INF
+    for node in world.find_children("*", "MeshInstance3D", true, false):
+        var mesh: Mesh = node.mesh
+        if not mesh: continue
+        for i in mesh.get_surface_count():
+            var mat: Material = node.get_active_material(i)
+            if not mat or not refs.has(mat.get_instance_id()): continue
+            var points := mesh.surface_get_arrays(i)
+            var vertices: PackedVector3Array = points[Mesh.ARRAY_VERTEX]
+            var indices: PackedInt32Array = points[Mesh.ARRAY_INDEX]
+            for j in range(0,indices.size(),3):
+                var a: Vector3 = node.global_transform * vertices[indices[j]]
+                var b: Vector3 = node.global_transform * vertices[indices[j+1]]
+                var c: Vector3 = node.global_transform * vertices[indices[j+2]]
+                if absf((b-a).cross(c-a).normalized().y) < .75: continue
+                var center := (a+b+c)/3.
+                var dist := origin.distance_squared_to(center)
+                if dist < best_distance:
+                    best = center
+                    best_distance = dist
+    return best
+
+func normal_views(world: Node3D, camera: Camera3D, track: String, out: String, host) -> bool:
+    var lab = world.get_node("MaterialLab")
+    var profiles := {}
+    for id in lab.surfaces:
+        if not id.begins_with("tracks/"+track+"/world/"): return false
+        var mat: ShaderMaterial = lab.selected_material(id)
+        if not mat: continue
+        var profile: Dictionary = lab.settings(id)
+        if mat.get_shader_parameter("relief_active") != true: return false
+        for param in ["relief_meso","relief_micro"]:
+            var tex: Texture2D = mat.get_shader_parameter(param)
+            if not tex or not tex.get_image().has_mipmaps(): return false
+        profiles[id] = profile
+    for expected in lab.manifest.get_section_keys("materials"):
+        if expected.begins_with("tracks/"+track+"/") and not profiles.has(expected):
+            push_error("Missing production surface: "+expected)
+            return false
+    print("NORMAL_BINDINGS ",track," ",profiles.keys())
+    var id := "tracks/%s/world/%s.bmp" % [track,SECONDARY[track]]
+    if not profiles.has(id): return false
+    var positions: Array = SURFACES[track].duplicate()
+    var target := surface_target(world,lab.surfaces[id],positions[0])
+    if not target.is_finite(): return false
+    positions.append(target+Vector3(1.5,1.4,2.5))
+    positions.append(target)
+    for flat in [true,false]:
+        for key in profiles:
+            var setting: Dictionary = profiles[key].duplicate()
+            if flat: setting.source = "Flat"
+            if not lab.apply(key,setting): return false
+        for i in range(0,positions.size(),2):
+            camera.global_position = positions[i]
+            camera.look_at(positions[i+1])
+            host.sync_preview_camera_lights()
+            if not await capture(camera,out,("flat" if flat else "relief")+"-"+str(i/2)): return false
+    camera.global_position = positions[0]
+    camera.look_at(positions[1])
+    var start := camera.global_transform
+    for frame in 12:
+        camera.global_transform = start.translated(-start.basis.z*frame*.23)
+        host.sync_preview_camera_lights()
+        await process_frame
+        await RenderingServer.frame_post_draw
+        if root.get_texture().get_image().save_png(out.path_join("drive-%02d.png"%frame)) != OK: return false
+    return true
+
 func run() -> void:
     root.unfocusable = true
     var args := OS.get_cmdline_user_args()
@@ -59,7 +138,9 @@ func run() -> void:
             found_course = grid != null and grid.get_width() > 1 and lines != null and lines.get_height() >= 6
             if found_course: break
         ok = found_course
-    if ok:
+    if ok and "--course-normals" in args:
+        ok = await normal_views(world,camera,track,out,host)
+    elif ok:
         ok = await capture(camera, out, "grid")
         var poses: Array = SURFACES[track]
         for i in range(0, poses.size(), 2):

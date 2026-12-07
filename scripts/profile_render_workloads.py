@@ -38,15 +38,18 @@ def process_memory(process):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--label', required=True)
+    parser.add_argument('--pipeline', choices=['original','enhanced'])
+    parser.add_argument('--fixed-render-clock', action='store_true',
+                        help='Use Godot fixed-fps for repeatable shader TIME comparisons')
     parser.add_argument('--reuse-project', action='store_true',
                         help='Keep an existing staged DLL for baseline remeasurement')
     parser.add_argument('--check-combat-reuse', action='store_true',
-                        help='Fail if the steady weapons workload creates renderer resources or audio voices')
-    parser.add_argument('--scenario', choices=['no_overlay', 'weapons', 'replay', 'track_switch'],
+                        help='Fail if a combat workload creates renderer resources or audio voices')
+    parser.add_argument('--scenario', choices=['no_overlay', 'weapons', 'replay', 'track_switch', 'mine_hit'],
                         action='append')
     args = parser.parse_args()
-    if args.check_combat_reuse and args.scenario and 'weapons' not in args.scenario:
-        parser.error('--check-combat-reuse requires the weapons scenario')
+    if args.check_combat_reuse and args.scenario and not {'weapons', 'mine_hit'}.intersection(args.scenario):
+        parser.error('--check-combat-reuse requires a combat scenario')
     if not args.label or any(c not in 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-' for c in args.label):
         parser.error('Use an alphanumeric label')
     destination = ROOT / 'build/render_workloads' / args.label
@@ -61,16 +64,25 @@ def main():
                                 'RoadWars Render Workload ' + args.label)
     binary_hash = hashlib.sha256((project / 'bin/roadwars_godot.dll').read_bytes()).hexdigest()
     executable = Path(load_config()['godot_executable'])
+    if not args.reuse_project:
+        subprocess.run([str(executable), '--headless', '--audio-driver', 'Dummy', '--path', str(project), '--editor',
+                        '--import', '--quit'], check=True, timeout=120)
     summaries = {}
-    for scenario in args.scenario or ['no_overlay', 'weapons', 'replay', 'track_switch']:
+    for scenario in args.scenario or ['no_overlay', 'weapons', 'replay', 'track_switch', 'mine_hit']:
         output = destination / (scenario + '.json')
-        command = [str(executable), '--path', str(project), '--script',
+        command = [str(executable), '--audio-driver', 'Dummy', '--path', str(project), '--script',
                    'res://render_workload_capture.gd', '--', '--frame-trace', '--race', '--debug',
-                   '--race-track=Dark Forest', '--race-vehicle=Animal', '--race-ai=5',
-                   '--race-laps=10', '--race-seed=1', '--race-replay-seconds=60',
+                   '--race-track=Dark Forest', '--race-vehicle=Animal', '--race-ai=0' if scenario == 'mine_hit' else '--race-ai=5',
+                   '--race-laps=10', '--race-seed=6' if scenario == 'mine_hit' else '--race-seed=1', '--race-replay-seconds=60',
                    '--game-dir=' + str(game_directory()), '--workload=' + scenario,
                    '--workload-output=' + str(output)]
-        if scenario == 'no_overlay':
+        if args.fixed_render_clock:
+            command[1:1] = ['--fixed-fps', '120']
+        if args.pipeline:
+            command.append('--workload-pipeline=' + args.pipeline)
+        if args.reuse_project:
+            command.append('--legacy-workload-baseline')
+        if scenario in ('no_overlay', 'mine_hit'):
             command.append('--no-debug-overlay')
         peaks = {}
         with (destination / (scenario + '.log')).open('w', encoding='utf-8') as log:
@@ -91,7 +103,8 @@ def main():
         rows = data['frames']
         if len(rows) != 240:
             raise RuntimeError('Expected 240 measured fixed-tick frames')
-        summary = {'frames': len(rows), 'dll_sha256': binary_hash, **peaks,
+        summary = {'frames': len(rows), 'dll_sha256': binary_hash,
+                   'fixed_render_clock': args.fixed_render_clock, 'pipeline': args.pipeline, **peaks,
                    'godot_static_peak_bytes': data['godot_static_peak_bytes'],
                    'draw_calls_mean': statistics.mean(data['draw_calls'])}
         for key in ('host_us', 'combat_visuals_us', 'render_cpu_ms', 'render_gpu_ms'):
@@ -105,8 +118,10 @@ def main():
         creations = {key: sum(row[key] for row in rows)
                      for key in ('particles', 'instances', 'meshes', 'materials', 'textures', 'audio_voices')}
         summary['resource_creations'] = creations
-        if args.check_combat_reuse and scenario == 'weapons' and any(creations.values()):
-            raise RuntimeError(f'Unexpected resource creation during sustained fire: {creations}')
+        if scenario == 'mine_hit':
+            summary['peak_rise'] = data['peak_rise']
+        if args.check_combat_reuse and scenario in ('weapons', 'mine_hit') and any(creations.values()):
+            raise RuntimeError(f'Unexpected resource creation during {scenario}: {creations}')
         summaries[scenario] = summary
         print(scenario, json.dumps(summary), flush=True)
     (destination / 'summary.json').write_text(json.dumps(summaries, indent=2))

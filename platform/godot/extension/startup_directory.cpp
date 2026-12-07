@@ -72,7 +72,7 @@ void GameHost::show_startup_prompt(godot::String error) {
         return;
     }
     if (!startup_prompt_) {
-        startup_prompt_ = GodotEntityStateBridge::attach<godot::AcceptDialog>(*this, "StartupPrompt");
+        startup_prompt_ = GodotEntityScene::attach<godot::AcceptDialog>(*this, "StartupPrompt");
         startup_prompt_->set_title("Road Wars - Game directory");
         startup_prompt_->get_ok_button()->set_text("Exit");
         startup_prompt_->add_button("Browse...", true, "browse");
@@ -87,7 +87,7 @@ void GameHost::browse_game_directory() {
     if (!startup_waiting_)
         return;
     if (!startup_browser_) {
-        startup_browser_ = GodotEntityStateBridge::attach<godot::FileDialog>(*this, "StartupBrowser");
+        startup_browser_ = GodotEntityScene::attach<godot::FileDialog>(*this, "StartupBrowser");
         startup_browser_->set_title("Select the original Road Wars game directory");
         startup_browser_->set_file_mode(godot::FileDialog::FILE_MODE_OPEN_DIR);
         startup_browser_->set_access(godot::FileDialog::ACCESS_FILESYSTEM);

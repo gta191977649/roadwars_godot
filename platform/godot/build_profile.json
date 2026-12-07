@@ -13,6 +13,7 @@
     "AudioListener3D",
     "Camera3D",
     "ArrayMesh",
+    "BoxMesh",
     "ImageTexture",
     "MeshInstance3D",
     "GPUParticles3D",
@@ -46,6 +47,11 @@
     "FileDialog",
     "Button",
     "EngineDebugger",
-    "ConfigFile"
+    "ConfigFile",
+    "OccluderInstance3D",
+    "ArrayOccluder3D",
+    "TextureRect",
+    "AtlasTexture",
+    "Node2D"
   ]
 }

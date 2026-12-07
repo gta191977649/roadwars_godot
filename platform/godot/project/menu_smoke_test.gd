@@ -36,6 +36,20 @@ func run_test() -> void:
             return
     if not require(host.get_frontend_screen() == "main_menu", "Startup did not reach main menu"):
         return
+    var native_ui: Array = host.find_children("Image", "TextureRect", true, false)
+    if not require(not native_ui.is_empty() and host.get_presentation_state().native_ui_items > 0,
+                   "Frontend did not create native Godot UI entities"):
+        return
+    var retained_id: int = native_ui[0].get_instance_id()
+    if not require(native_ui[0].texture is AtlasTexture, "Native UI must use atlas texture resources"):
+        return
+    var atlas_id: int = native_ui[0].texture.get_instance_id()
+    if not require(host.frontend_test_step(1.0/60.0, ""), "Native UI retained update failed"):
+        return
+    if not require(is_instance_valid(native_ui[0]) and native_ui[0].get_instance_id() == retained_id and
+                   native_ui[0].texture.get_instance_id() == atlas_id,
+                   "UI update rebuilt its native control or atlas resource"):
+        return
     await capture("default_main_menu")
     var screens = ["publisher_1", "publisher_2", "intro", "title", "main_menu", "select_option", "select_controller", "select_character", "select_track", "season_type", "select_league", "host_or_join", "select_connection", "select_session", "create_season", "load_season", "graphics", "sound", "game", "keyboard", "joystick", "start_race_summary", "race_results", "standings", "season_results", "loading", "dialog", "pause", "info", "modify_vehicle", "victory", "defeat"]
     for screen in screens:

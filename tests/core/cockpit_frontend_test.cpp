@@ -1,4 +1,6 @@
-#include "game_src/unresolved/cockpit_frontend.hpp"
+#include "tests/core/ui_layout.hpp"
+#include "platform/godot/presentation/scene_state.hpp"
+#include "platform/godot/presentation/cockpit_frontend.hpp"
 #include "game_src/unresolved/frontend_localization.hpp"
 #include <algorithm>
 #include <cmath>
@@ -36,53 +38,31 @@ class Files final : public ResourceReader {
   private:
     std::filesystem::path root_;
 };
-class CaptureRenderer final : public Renderer {
-  public:
-    std::map<std::uint64_t, std::array<std::uint32_t, 2>> textures;
-    std::uint64_t next{1};
-    MeshHandle upload_mesh(std::span<const Vec3>, std::span<const std::uint32_t>) override {
-        return {};
-    }
-    InstanceHandle create_instance(MeshHandle) override { return {}; }
-    Result update_instance(InstanceHandle, const Transform&) override { return Result::ok; }
-    void destroy_instance(InstanceHandle) override {}
-    void destroy_mesh(MeshHandle) override {}
-    void update_camera(const Transform&, float) override {}
-    TextureHandle upload_texture(std::uint32_t width, std::uint32_t height,
-                                 std::span<const std::byte> rgba) override {
-        require(rgba.size() == static_cast<std::size_t>(width) * height * 4,
-                "Invalid texture bytes");
-        textures[next] = {width, height};
-        return {next++};
-    }
-    void destroy_texture(TextureHandle texture) override {
-        require(textures.erase(texture.value) == 1, "Texture released twice");
-    }
-};
-bool equal(const std::vector<HudQuad>& a, const std::vector<HudQuad>& b) {
+using CaptureRenderer = SceneState;
+bool equal(const std::vector<UiImage>& a, const std::vector<UiImage>& b) {
     if (a.size() != b.size())
         return false;
     for (std::size_t i = 0; i < a.size(); ++i)
-        if (a[i].texture.value != b[i].texture.value || a[i].positions != b[i].positions ||
-            a[i].uv != b[i].uv || a[i].colors != b[i].colors ||
+        if (a[i].texture.value != b[i].texture.value || ui_positions(a[i]) != ui_positions(b[i]) ||
+            ui_uv(a[i]) != ui_uv(b[i]) || ui_colors(a[i]) != ui_colors(b[i]) ||
             a[i].preserve_aspect != b[i].preserve_aspect)
             return false;
     return true;
 }
-void validate_quads(const std::vector<HudQuad>& quads, const CaptureRenderer& renderer) {
-    require(!quads.empty(), "Cockpit emitted no quads");
-    for (const auto& q : quads) {
+void validate_quads(const std::vector<UiImage>& images, const CaptureRenderer& renderer) {
+    require(!images.empty(), "Cockpit emitted no images");
+    for (const auto& q : images) {
         require(renderer.textures.contains(q.texture.value), "Unknown texture");
         require(q.preserve_aspect, "Cockpit quad escaped isotropic space");
-        for (const auto& p : q.positions)
+        for (const auto& p : ui_positions(q))
             require(std::isfinite(p[0]) && std::isfinite(p[1]), "Nonfinite cockpit geometry");
-        for (const auto& uv : q.uv)
+        for (const auto& uv : ui_uv(q))
             require(std::isfinite(uv[0]) && std::isfinite(uv[1]), "Nonfinite cockpit UV");
     }
 }
-void validate_wheel(const HudQuad& wheel, float x, float y, float size, float steering) {
+void validate_wheel(const UiImage& wheel, float x, float y, float size, float steering) {
     float center_x{}, center_y{};
-    for (const auto& p : wheel.positions) {
+    for (const auto& p : ui_positions(wheel)) {
         center_x += p[0] / 4;
         center_y += p[1] / 4;
     }
@@ -94,14 +74,14 @@ void validate_wheel(const HudQuad& wheel, float x, float y, float size, float st
                 close(center_y, y + offset * (std::sin(angle) + std::cos(angle))),
             "Steering pivot moved");
     const auto length = [&](int a, int b) {
-        return std::hypot(wheel.positions[a][0] - wheel.positions[b][0],
-                          wheel.positions[a][1] - wheel.positions[b][1]);
+        return std::hypot(ui_positions(wheel)[a][0] - ui_positions(wheel)[b][0],
+                          ui_positions(wheel)[a][1] - ui_positions(wheel)[b][1]);
     };
     require(close(length(0, 1), size) && close(length(1, 2), size), "Steering wheel was stretched");
-    const float ax = wheel.positions[1][0] - wheel.positions[0][0];
-    const float ay = wheel.positions[1][1] - wheel.positions[0][1];
-    const float bx = wheel.positions[2][0] - wheel.positions[1][0];
-    const float by = wheel.positions[2][1] - wheel.positions[1][1];
+    const float ax = ui_positions(wheel)[1][0] - ui_positions(wheel)[0][0];
+    const float ay = ui_positions(wheel)[1][1] - ui_positions(wheel)[0][1];
+    const float bx = ui_positions(wheel)[2][0] - ui_positions(wheel)[1][0];
+    const float by = ui_positions(wheel)[2][1] - ui_positions(wheel)[1][1];
     require(std::abs(ax * bx + ay * by) < .05f, "Steering wheel corners lost orthogonality");
 }
 class MissingFiles final : public ResourceReader {
@@ -161,7 +141,7 @@ int main(int argc, char** argv) {
     CaptureRenderer renderer;
     {
         CockpitFrontend cockpit(renderer);
-        std::vector<HudQuad> output;
+        std::vector<UiImage> output;
         require(cockpit.draw(0, 0, 0, 0, 0, false, 4.f / 3, output) != Result::ok,
                 "Unloaded cockpit silently drew");
         MissingFiles missing;
@@ -182,7 +162,7 @@ int main(int argc, char** argv) {
         std::string error;
         require(cockpit.load(resources, "Fixture", cars, error) == Result::ok, error.c_str());
         for (float aspect : {4.f / 3, 16.f / 9, 16.f / 10, 21.f / 9, 32.f / 9}) {
-            std::vector<HudQuad> output;
+            std::vector<UiImage> output;
             require(cockpit.draw(0, 1, 4000, 20, 2, false, aspect, output) == Result::ok,
                     "Synthetic cockpit draw failed");
             validate_quads(output, renderer);
@@ -190,7 +170,7 @@ int main(int argc, char** argv) {
         }
         const std::array<std::string, 3> weapons{"MACHINE GUN", "ROCKET LAUNCHER", "LAND MINES"};
         const std::array<int, 3> ammunition{100, 20, 5};
-        std::vector<HudQuad> track, armed;
+        std::vector<UiImage> track, armed;
         require(cockpit.draw_readouts(0, weapons, ammunition, {false, false, false}, track) ==
                     Result::ok,
                 "Unarmed cockpit readout failed");
@@ -200,9 +180,9 @@ int main(int argc, char** argv) {
                 "Installed weapon readouts missing");
         validate_quads(track, renderer);
         validate_quads(armed, renderer);
-        require(close(armed.back().colors[0][0], 90.f / 255) &&
-                    close(armed.back().colors[0][1], 182.f / 255) &&
-                    close(armed.back().colors[0][2], 1),
+        require(close(ui_colors(armed.back())[0][0], 90.f / 255) &&
+                    close(ui_colors(armed.back())[0][1], 182.f / 255) &&
+                    close(ui_colors(armed.back())[0][2], 1),
                 "Original cockpit font color changed");
         cockpit.stop();
         require(renderer.textures.empty(), "Synthetic cockpit leaked textures");
@@ -242,14 +222,14 @@ int main(int argc, char** argv) {
                     "Map anchor differs from original configuration");
             for (float aspect : {4.f / 3, 16.f / 9, 16.f / 10, 21.f / 9, 32.f / 9}) {
                 for (float steering : {-1.f, 0.f, 1.f}) {
-                    std::vector<HudQuad> first, different, repeated;
+                    std::vector<UiImage> first, different, repeated;
                     require(cockpit.draw(i, steering, 4000, 20, 2, false, aspect, first) ==
                                 Result::ok,
                             "Installed cockpit draw failed");
                     validate_quads(first, renderer);
                     validate_wheel(first.back(), x, y, size, steering);
                     if (steering == 1) {
-                        const auto& points = first.back().positions;
+                        const auto& points = ui_positions(first.back());
                         const float heading =
                             std::atan2(points[1][1] - points[0][1], points[1][0] - points[0][0]);
                         require(close(heading, 1.308996939f),
@@ -272,7 +252,7 @@ int main(int argc, char** argv) {
                 }
             }
         }
-        std::vector<HudQuad> invalid;
+        std::vector<UiImage> invalid;
         require(cockpit.draw(0, 0, 1208410.625f, 7627.038086f, 3, false, 4.f / 3, invalid) ==
                     Result::ok,
                 "Finite native high-RPM cockpit state was rejected by an arbitrary cap");

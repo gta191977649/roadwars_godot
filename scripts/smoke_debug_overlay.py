@@ -1,4 +1,4 @@
-"""Exercise real ImGui input, DPI, logging and overlay teardown in Godot."""
+"""Exercise ImGui input, DPI, logging and overlay teardown in Godot."""
 import argparse
 from pathlib import Path
 import subprocess
@@ -14,7 +14,7 @@ def main():
     console = executable.with_name(executable.stem + '_console.exe')
     if console.is_file():
         executable = console
-    command = [str(executable), '--path', str(ROOT / 'platform/godot/project'),
+    command = [str(executable), '--audio-driver', 'Dummy', '--path', str(ROOT / 'platform/godot/project'),
                '--script', 'res://debug_overlay_smoke_test.gd']
     if args.headless:
         command.append('--headless')

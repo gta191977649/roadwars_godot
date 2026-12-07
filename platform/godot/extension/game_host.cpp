@@ -1,3 +1,4 @@
+#include "platform/godot/presentation/frontend_presentation.hpp"
 #include "platform/godot/extension/game_host.hpp"
 #include "game_src/core/not_implemented.hpp"
 #include "game_src/unresolved/season_rules.hpp"
@@ -87,6 +88,10 @@ void save_race_records(RaceSession& session) {
 }
 } // namespace
 void GameHost::_bind_methods() {
+    godot::ClassDB::bind_method(godot::D_METHOD("enter_track_viewer"), &GameHost::enter_track_viewer);
+    godot::ClassDB::bind_method(godot::D_METHOD("get_track_viewer_state"), &GameHost::get_track_viewer_state);
+    godot::ClassDB::bind_method(godot::D_METHOD("track_viewer_action", "action"), &GameHost::track_viewer_action);
+    godot::ClassDB::bind_method(godot::D_METHOD("trackview_post_draw"), &GameHost::trackview_post_draw);
     godot::ClassDB::bind_method(godot::D_METHOD("test_graphics_quality"), &GameHost::test_graphics_quality);
     godot::ClassDB::bind_method(godot::D_METHOD("get_graphics_state"), &GameHost::get_graphics_state);
     godot::ClassDB::bind_method(godot::D_METHOD("classic_graphics_debug", "values"), &GameHost::classic_graphics_debug);
@@ -112,6 +117,8 @@ void GameHost::_bind_methods() {
     godot::ClassDB::bind_method(
         godot::D_METHOD("profile_competition_step", "delta", "autopilot", "slot", "nitrous"),
         &GameHost::profile_competition_step);
+    godot::ClassDB::bind_method(godot::D_METHOD("set_test_vehicle_damage", "fraction"),
+                                &GameHost::set_test_vehicle_damage);
     godot::ClassDB::bind_method(godot::D_METHOD("competition_test_step", "delta", "autopilot"),
                                 &GameHost::competition_test_step);
     godot::ClassDB::bind_method(godot::D_METHOD("get_competition_state"),
@@ -270,7 +277,7 @@ void GameHost::start_fog_fixture() {
         race_.reset();
         runtime_.reset();
         renderer_.reset();
-        renderer_ = std::make_unique<ServerRenderer>(*this);
+        renderer_ = std::make_unique<GodotScenePresentation>(*this);
         const auto size = get_viewport()->get_visible_rect().size;
         renderer_->create_fog_fixture(size.x / size.y);
 
@@ -306,7 +313,7 @@ void GameHost::start_billboard_fixture() {
         race_.reset();
         runtime_.reset();
         renderer_.reset();
-        renderer_ = std::make_unique<ServerRenderer>(*this, true);
+        renderer_ = std::make_unique<GodotScenePresentation>(*this, true);
         renderer_->create_billboard_fixture();
         set_billboard_fixture_camera(0, 0);
     } catch (const std::exception& error) {
@@ -324,13 +331,14 @@ void GameHost::set_billboard_fixture_camera(double heading, double pitch) {
     const auto forward = orientation.transform.basis[2];
     const auto camera =
         original_camera_frame({forward.x * 8, forward.y * 8, forward.z * 8}, {}, heading, pitch);
-    renderer_->update_camera(camera.transform, camera.vertical_fov_degrees);
+    renderer_->scene_state().set_camera(camera.transform, camera.vertical_fov_degrees);
+    renderer_->consume_scene();
 }
 godot::Dictionary GameHost::start_chrome_fixture() {
     try {
         start_billboard_fixture();
         renderer_.reset();
-        renderer_ = std::make_unique<ServerRenderer>(*this, false);
+        renderer_ = std::make_unique<GodotScenePresentation>(*this, false);
         const auto size = get_viewport()->get_visible_rect().size;
         return renderer_->create_chrome_fixture(size.x / size.y);
     } catch (const std::exception& error) {
@@ -364,7 +372,7 @@ void GameHost::_ready() {
     }
     set_process_mode(godot::Node::PROCESS_MODE_ALWAYS);
     get_viewport()->set_as_audio_listener_3d(true);
-    audio_listener_ = GodotEntityStateBridge::attach<godot::AudioListener3D>(*this, "RaceAudioListener");
+    audio_listener_ = GodotEntityScene::attach<godot::AudioListener3D>(*this, "RaceAudioListener");
     audio_listener_->make_current();
     // Modern launch seed; explicit --race-seed retains reproducible diagnostics.
     diagnostic_race_seed_ = static_cast<std::uint32_t>(
@@ -429,6 +437,7 @@ void GameHost::_ready() {
         if (argument == "--race-preview")
             race_preview_ = true;
     }
+    debug_overlay_allowed_ = enable_debug_overlay;
     update_window_title(0);
     try {
         if (enable_debug_overlay &&
@@ -447,6 +456,7 @@ void GameHost::_ready() {
     }
 }
 void GameHost::restart_smoke_scene() {
+    track_viewer_.reset();
     try {
         if (competition_requested_) {
             competition_ = race_mode_ = true;
@@ -492,13 +502,13 @@ void GameHost::restart_smoke_scene() {
         files_.reset();
         runtime_.reset();
         renderer_.reset();
-        renderer_ = std::make_unique<ServerRenderer>(
+        renderer_ = std::make_unique<GodotScenePresentation>(
             *this, race_mode_ || (!diagnostic_ && !original_loop_));
         if (chrome_mapping_override_)
             renderer_->set_chrome_mapping_enabled(*chrome_mapping_override_);
         if (graphics_) graphics_->apply_to_new_renderer();
         if (chrome_mapping_override_) renderer_->set_chrome_mapping_enabled(*chrome_mapping_override_);
-        runtime_ = std::make_unique<Runtime>(*renderer_);
+        runtime_ = std::make_unique<Runtime>(renderer_->scene_state());
         if (diagnostic_ && runtime_->start_smoke_scene() != Result::ok)
             throw std::runtime_error("Smoke scene initialization failed");
         entry_ = std::make_unique<GameEntry>(*this, race_mode_ && !race_preview_
@@ -595,6 +605,7 @@ void GameHost::_notification(int what) {
     if (what == NOTIFICATION_PAUSED || what == NOTIFICATION_UNPAUSED)
         last_simulation_usec_ = godot::Time::get_singleton()->get_ticks_usec();
     if (what == NOTIFICATION_APPLICATION_FOCUS_OUT || what == NOTIFICATION_WM_WINDOW_FOCUS_OUT) {
+        if (track_viewer_) track_viewer_->focus_lost();
         window_focused_ = false;
         weapon_modifiers_ = {};
         pressed_keyboard_keys_.clear();
@@ -617,6 +628,19 @@ void GameHost::_input(const godot::Ref<godot::InputEvent>& event) {
     if (startup_waiting_ || godot::Engine::get_singleton()->is_editor_hint())
         return;
     const godot::Ref<godot::InputEventKey> key = event;
+    if (track_viewer_) {
+        try { track_viewer_->input(event); }
+        catch (const std::exception& error) { debug_overlay_->show_error(error.what()); }
+        get_viewport()->set_input_as_handled();
+        return;
+    }
+    if (!debug_overlay_ && debug_overlay_allowed_ && key.is_valid() && key->is_pressed() &&
+        !key->is_echo() && (key->get_keycode() == godot::KEY_F8 ||
+                           key->get_keycode() == godot::KEY_QUOTELEFT)) {
+        debug_overlay_ = std::make_unique<DebugOverlayAdapter>(*this);
+        debug_overlay_->ui().exclusive_windows = true;
+        debug_overlay_->ui().set_collapsed(false);
+    }
     if (title_attract_.active() && !menu_) {
         const godot::Ref<godot::InputEventJoypadButton> button = event;
         if ((key.is_valid() && key->is_pressed() && !key->is_echo() &&
@@ -728,7 +752,7 @@ void GameHost::_input(const godot::Ref<godot::InputEvent>& event) {
             debug_overlay_->focus(false);
             set_mouse_capture(race_mode_ && !race_preview_ && window_focused_);
         }
-        get_viewport()->set_input_as_handled();
+        if (!handled) get_viewport()->set_input_as_handled();
         return;
     }
     if (key.is_valid() && key->is_pressed() && !key->is_echo()) {
@@ -839,6 +863,21 @@ void GameHost::_process(double delta) {
                                  ? static_cast<double>(now - last_simulation_usec_) / 1000000.0
                                  : 0.0;
         last_simulation_usec_ = now;
+        if (track_viewer_) {
+            track_viewer_->tick(delta, window_focused_);
+            debug_overlay_->frame(delta, window_focused_, renderer_.get());
+            debug_overlay_->ui().request_trackview = false;
+            if (track_viewer_->wants_exit()) {
+                track_viewer_.reset();
+                return_to_main_menu();
+                ui_mouse_visible_ = false;
+                debug_overlay_->ui().exclusive_windows = !developer_build_;
+                debug_overlay_->ui().show_console = true;
+                debug_overlay_->ui().set_collapsed(true);
+                debug_overlay_->focus(false);
+            }
+            return;
+        }
         {
             FrameStageTimer timer(FrameStage::debug_snapshot);
             update_race_debug();
@@ -846,6 +885,20 @@ void GameHost::_process(double delta) {
         if (debug_overlay_) {
             FrameStageTimer timer(FrameStage::overlay);
             debug_overlay_->frame(delta, ui_mouse_visible_ && window_focused_, renderer_.get());
+        }
+        if (debug_overlay_ && graphics_ && renderer_ && !renderer_->classic_controls().track.empty()) {
+            auto settings = graphics_->current_settings();
+            const auto pipeline = renderer_->classic_controls().enhanced
+                                      ? GraphicsPipeline::enhanced : GraphicsPipeline::original;
+            if (settings.pipeline != pipeline) {
+                settings.pipeline = pipeline;
+                if (graphics_->apply_live(settings) != Result::ok)
+                    throw std::runtime_error(graphics_->last_error());
+            }
+        }
+        if (debug_overlay_ && std::exchange(debug_overlay_->ui().request_trackview, false)) {
+            enter_track_viewer();
+            return;
         }
         // Rebuilding a race must occur after ImGui has finished traversing its snapshot.
         if (apply_race_debug_track_request()) {
@@ -948,6 +1001,58 @@ godot::Vector2 GameHost::get_console_input_position() const {
         debug_overlay_ ? debug_overlay_->ui().console_input_position() : std::array<float, 2>{};
     return {p[0], p[1]};
 }
+bool GameHost::enter_track_viewer() {
+    if (track_viewer_) return true;
+    if (!resources_ || !renderer_ || !graphics_ || !debug_overlay_allowed_) return false;
+    try {
+        if (!debug_overlay_) debug_overlay_ = std::make_unique<DebugOverlayAdapter>(*this);
+        const auto track = track_name_.is_empty() ? std::string("Dark Forest") :
+                                                  std::string(track_name_.utf8().get_data());
+        const auto car = std::string(vehicle_name_.utf8().get_data());
+        const auto race_profile = race_ ? std::optional<ClassicGraphics>(renderer_->classic_controls())
+                                       : std::nullopt;
+        const float race_fov = race_ ? renderer_->presented_camera_fov()
+                                    : CameraFrame{}.vertical_fov_degrees;
+        set_mouse_capture(false);
+        race_loading_task_.reset();
+        if (get_tree() && session_ && session_->paused()) get_tree()->set_pause(previous_tree_paused_);
+        pause_menu_.reset();
+        frontend_video_voice_.reset(); frontend_sfx_.reset(); frontend_music_voice_.reset();
+        frontend_music_.stop(); frontend_music_path_.clear(); frontend_audio_screen_.clear();
+        engine_audio_adapter_.reset(); race_music_adapter_.reset(); race_music_.stop();
+        sfx_audio_adapter_.reset(); combat_audio_adapter_.reset();
+        menu_.reset(); session_.reset(); vehicle_.reset(); race_.reset(); runtime_.reset();
+        renderer_.reset();
+        renderer_ = std::make_unique<GodotScenePresentation>(*this, true);
+        graphics_->apply_to_new_renderer();
+        competition_requested_ = competition_ = race_mode_ = race_preview_ = false;
+        title_attract_ = {};
+        frontend_input_ = {}; pressed_keyboard_keys_.clear(); pending_mouse_ = {};
+        debug_overlay_->ui().clear_race_debug();
+        apply_track_quality(true);
+        track_viewer_ = std::make_unique<TrackViewerController>(*this, *resources_, *renderer_,
+                                                              *graphics_, *debug_overlay_, track, car,
+                                                              race_profile, race_fov);
+        ui_mouse_visible_ = true;
+        const godot::Callable callback(this, "trackview_post_draw");
+        auto* server = godot::RenderingServer::get_singleton();
+        if (!server->is_connected("frame_post_draw", callback)) server->connect("frame_post_draw", callback);
+        return true;
+    } catch (const std::exception& error) {
+        if (debug_overlay_) debug_overlay_->show_error(error.what());
+        if (renderer_ && entry_) return_to_main_menu();
+        return false;
+    }
+}
+godot::Dictionary GameHost::get_track_viewer_state() const {
+    return track_viewer_ ? track_viewer_->debug_state() : godot::Dictionary();
+}
+bool GameHost::track_viewer_action(godot::Dictionary action) {
+    return track_viewer_ && track_viewer_->debug_action(action);
+}
+void GameHost::trackview_post_draw() {
+    if (track_viewer_) track_viewer_->post_draw();
+}
 bool GameHost::get_console_collapsed() const {
     return debug_overlay_ && debug_overlay_->ui().collapsed();
 }
@@ -976,10 +1081,10 @@ godot::Array GameHost::get_frame_profile_trace() const {
             "packed_buffer_detaches"};
         for (std::size_t i = 0; i < record.presentation.size(); ++i)
             row[metrics[i]] = static_cast<int64_t>(record.presentation[i]);
-        const std::array<const char*, 10> stages{
+        const std::array<const char*, static_cast<std::size_t>(FrameStage::count)> stages{
             "debug_us",       "overlay_us",      "display_poll_us", "dpi_poll_us",
             "simulation_us",  "presentation_us", "race_logic_us",   "combat_visuals_us",
-            "skid_upload_us", "audio_us"};
+            "skid_upload_us", "audio_us", "scene_sync_us", "bridge_publish_us", "native_interpolation_us", "ground_contacts_us", "water_updates_us"};
         const std::array<const char*, 8> resources{"meshes",     "instances", "textures",
                                                    "materials",  "particles", "audio_voices",
                                                    "file_reads", "ui_items"};
@@ -1036,6 +1141,7 @@ void GameHost::debug_stdio_test() {
     std::cerr << "ROADWARS_STDERR_CAPTURE_TEST" << std::endl;
 }
 void GameHost::_exit_tree() {
+    track_viewer_.reset();
     race_loading_task_.reset();
     set_mouse_capture(false);
     entry_.reset();
@@ -1085,7 +1191,7 @@ LoadingTask GameHost::prepare_race() {
         throw std::runtime_error(error);
     renderer_->select_race_pipeline(options.track);
     renderer_->set_interpolation_enabled(!race_preview_);
-    race_ = std::make_unique<RacePresentation>(*renderer_);
+    race_ = std::make_unique<RacePresentation>(renderer_->scene_state());
     TireSelection initial_tires;
     if (competition_) {
         load_race_debug_tracks();
@@ -1195,7 +1301,13 @@ LoadingTask GameHost::prepare_race() {
             sfx_audio_adapter_->prepare_tire_sample(path, sample);
         for (std::size_t i = 0; i < collision_audio_resources_.samples.size(); ++i)
             sfx_audio_adapter_->prepare_sample(i, collision_audio_resources_.samples[i], 0);
-        sfx_audio_adapter_->reserve_voice("OriginalCrashVoice_0", true);
+        // Each wheel can emit a landing cue while the chassis crash is still playing.
+        const auto cars = competition_ ? race_ai_count_ + 1 : 1;
+        for (int car = 0; car < cars; ++car) {
+            sfx_audio_adapter_->reserve_voice("OriginalCrashVoice_" + std::to_string(car), true);
+            for (int wheel = 0; wheel < 4; ++wheel)
+                sfx_audio_adapter_->reserve_voice("OriginalLandVoice_" + std::to_string(car * 4 + wheel), true);
+        }
         if (competition_)
             sfx_audio_adapter_->reserve_voice("OriginalCountdown", false);
     }
@@ -1245,9 +1357,6 @@ LoadingTask GameHost::prepare_race() {
         rear_camera_scan_=static_cast<int>(rear_code);
         camera_before_look_back_.reset();
         co_yield LoadingProgress{.45f, "LOADING VEHICLES"};
-        // The first collision voice is shared with the solo driving profile.
-        for (std::size_t i = 1; i < session_->racers().size(); ++i)
-            sfx_audio_adapter_->reserve_voice("OriginalCrashVoice_" + std::to_string(i), true);
         combat_audio_adapter_ =
             std::make_unique<CombatAudioAdapter>(*this, *session_);
         std::vector<std::string> characters;
@@ -1302,7 +1411,7 @@ Result GameHost::invoke(LoopStage stage, float delta, const InputState& input, L
             if (resources_->open() != Result::ok)
                 throw std::runtime_error("Original frontend archive could not be opened");
             configure_graphics_resources();
-            menu_ = std::make_unique<MenuFrontend>(*resources_, *renderer_, graphics_.get());
+            menu_ = std::make_unique<MenuFrontend>(*resources_, make_frontend_presentation(*resources_, renderer_->scene_state()), graphics_.get());
             season_storage_ = std::make_unique<SeasonProfileAdapter>(game_directory_);
             menu_->set_season_profile_host(season_storage_.get());
             std::string error;
@@ -1825,7 +1934,7 @@ int64_t GameHost::get_simulation_ticks() const {
 }
 double GameHost::get_simulation_alpha() const { return entry_ ? entry_->interpolation_alpha() : 0; }
 bool GameHost::test_interpolation_history() const {
-    return ServerRenderer::test_interpolation_history();
+    return GodotScenePresentation::test_interpolation_history();
 }
 godot::Dictionary GameHost::get_presentation_state() const {
     return renderer_ ? renderer_->presentation_snapshot() : godot::Dictionary{};
@@ -1953,10 +2062,13 @@ void GameHost::present_test_frame() {
             const auto alpha = entry_->interpolation_alpha();
             race_->configure_view_at(renderer_->interpolated_camera_position(alpha));
             renderer_->present_interpolated(alpha);
+            const auto ticks = entry_->simulation_ticks();
+            renderer_->present_water(ticks ? (ticks - 1 + alpha) / SimulationClock::kTicksPerSecond : 0.0);
             if (audio_listener_)
                 audio_listener_->set_global_transform(renderer_->presented_camera_transform());
             present_race_frontend(alpha);
         }
+        if (renderer_) renderer_->consume_scene();
     } catch (const std::exception& error) {
         godot::UtilityFunctions::push_error(error.what());
         get_tree()->quit(1);
@@ -1966,6 +2078,7 @@ void GameHost::present_test_frame() {
     }
 }
 int GameHost::get_live_rids() const {
+    if (renderer_) renderer_->consume_scene();
     return renderer_ ? static_cast<int>(renderer_->live_rids()) : 0;
 }
 void GameHost::submit_tire_audio(const TireAudioInput& input) {
@@ -2099,7 +2212,7 @@ int GameHost::get_skid_vertex_count() const {
     int result = 0;
     for (const auto& emitter : skid_marks_)
         for (const auto& strip : emitter.strips())
-            result += static_cast<int>(strip.vertices.size());
+            result += static_cast<int>(strip.samples.size() * 2);
     return result;
 }
 int GameHost::get_particle_count() const { return get_spark_count() + get_tire_particle_count(); }
@@ -2175,9 +2288,9 @@ void GameHost::set_competition_paused(bool paused) {
     if (combat_audio_adapter_)
         combat_audio_adapter_->set_paused(paused);
     if (paused) {
-        auto menu = std::make_unique<MenuFrontend>(*resources_, *renderer_, graphics_.get());
+        auto menu = std::make_unique<MenuFrontend>(*resources_, make_frontend_presentation(*resources_, renderer_->scene_state()), graphics_.get());
         std::string error;
-        if (menu->show_pause(race_->frontend().commands(), error,
+        if (menu->show_pause(capture_frontend_layer(race_->frontend().commands()), error,
                              session_->ending() != RaceEndReason::none, session_->replay_available(),
                              active_season_.has_value()) != Result::ok)
             throw std::runtime_error(error);
@@ -2448,7 +2561,7 @@ void GameHost::return_to_main_menu(bool title) {
     renderer_->select_race_pipeline({});
     if (graphics_)
         graphics_->apply_to_new_renderer();
-    menu_ = std::make_unique<MenuFrontend>(*resources_, *renderer_, graphics_.get());
+    menu_ = std::make_unique<MenuFrontend>(*resources_, make_frontend_presentation(*resources_, renderer_->scene_state()), graphics_.get());
     if (!season_storage_)
         season_storage_ = std::make_unique<SeasonProfileAdapter>(game_directory_);
     menu_->set_season_profile_host(season_storage_.get());
@@ -2628,6 +2741,15 @@ bool GameHost::profile_competition_step(double delta, bool autopilot, int slot, 
                      : competition_test_step(delta, autopilot);
 }
 
+bool GameHost::set_test_vehicle_damage(double fraction) {
+    if (!session_ || session_->player_index() >= session_->racers().size() ||
+        !std::isfinite(fraction) || fraction < 0 || fraction > 1)
+        return false;
+    auto& equipment = session_->racers()[session_->player_index()].vehicle->equipment();
+    equipment.internal_hp = equipment.maximum_internal_hp * static_cast<float>(1 - fraction);
+    return true;
+}
+
 bool GameHost::competition_test_step(double delta, bool autopilot) {
     try {
         if (!session_ || !entry_ || !std::isfinite(delta) || delta < 0)
@@ -2675,10 +2797,11 @@ godot::Dictionary GameHost::get_competition_state() const {
     state["attract_exiting"] = title_attract_.exiting();
     state["attract_black"] = title_attract_.black();
     state["transition_opacity"] = title_attract_.exit_opacity();
-    const auto hud = menu_ ? menu_->commands() : race_ ? race_->frontend().commands()
-                                                     : std::span<const HudQuad>{};
+    const auto menu_layer = menu_ ? menu_->commands() : FrontendLayerState{};
+    const auto hud = menu_ ? frontend_images(menu_layer) : race_ ? race_->frontend().commands()
+                                                     : std::span<const UiImage>{};
     state["hud_quads"] = static_cast<int64_t>(hud.size());
-    state["hud_last_alpha"] = hud.empty() ? 0 : hud.back().colors[0][3];
+    state["hud_last_alpha"] = hud.empty() ? 0 : hud.back().top[3];
     state["frontend_elapsed"] = menu_ ? menu_->screen_time() : 0;
     const auto& season = active_season_ ? active_season_
                                      : menu_ ? menu_->race_request().season_profile
@@ -2870,18 +2993,19 @@ void GameHost::configure_graphics_resources() {
     graphics_->initialize_original_defaults(*resources_);
     apply_track_quality();
 }
-void GameHost::apply_track_quality() {
+void GameHost::apply_track_quality(bool race_presentation) {
     if (!graphics_ || !resources_)
         return;
     const auto settings = graphics_->current_settings();
-    const bool enhanced = race_mode_ && settings.pipeline == GraphicsPipeline::enhanced;
+    const bool enhanced = (race_mode_ || race_presentation) &&
+                          settings.pipeline == GraphicsPipeline::enhanced;
     for (const auto& entry : {std::pair{"VIEWDISTANCESCALAR", enhanced ? 1.f : settings.view_distance},
                             std::pair{"SPECIAL_EFFECTS_SCALAR", enhanced ? 1.f : settings.effects},
                             std::pair{"SKIDMARK_SCALAR", enhanced ? 1.f : settings.skid_marks}})
         resources_->set_configuration_override("Ini/RoadWars.ini", "ROADWARS", entry.first,
                                                std::to_string(entry.second));
 }
-bool GameHost::test_graphics_quality() const { return ServerRenderer::test_graphics_quality(); }
+bool GameHost::test_graphics_quality() const { return GodotScenePresentation::test_graphics_quality(); }
 godot::Dictionary GameHost::get_graphics_state() const {
     godot::Dictionary state;
     if (!graphics_) return state;
@@ -2894,6 +3018,7 @@ godot::Dictionary GameHost::get_graphics_state() const {
     state["restart_required"] = graphics_->restart_required();
     state["pipeline"] = static_cast<int>(settings.pipeline);
     state["shadows"] = settings.enhanced.shadows;
+    state["tree_shader"] = settings.tree_shader;
     state["chrome_mapping"] = settings.chrome_mapping;
     state["render_scale"] = settings.render_scale; state["aa"] = static_cast<int>(settings.aa);
     state["texture_quality"] = static_cast<int>(settings.texture_quality);
@@ -2907,6 +3032,18 @@ godot::Dictionary GameHost::get_graphics_state() const {
 godot::Dictionary GameHost::classic_graphics_debug(godot::Dictionary values) {
     godot::Dictionary state;
     if (!renderer_ || renderer_->classic_controls().track.empty()) return state;
+    if (graphics_ && values.has("enhanced")) {
+        auto settings = graphics_->current_settings();
+        const auto pipeline = bool(values["enhanced"]) ? GraphicsPipeline::enhanced
+                                                      : GraphicsPipeline::original;
+        if (settings.pipeline != pipeline) {
+            settings.pipeline = pipeline;
+            if (graphics_->apply_live(settings) != Result::ok) {
+                state["error"] = godot::String::utf8(graphics_->last_error().c_str());
+                return state;
+            }
+        }
+    }
     auto& g = renderer_->classic_controls();
     g.enhanced = values.get("enhanced", g.enhanced);
     g.view = std::clamp(int(values.get("view", g.view)), 0, 7);
@@ -2932,6 +3069,7 @@ godot::Dictionary GameHost::classic_graphics_debug(godot::Dictionary values) {
     state["track"] = godot::String::utf8(g.track.c_str());
     state["enhanced"] = g.enhanced;
     state["view"] = g.view;
+    state["filtering"] = g.filtering;
     state["status"] = godot::String::utf8(g.status.c_str());
     return state;
 }
@@ -2949,6 +3087,9 @@ bool GameHost::graphics_test_apply(godot::Dictionary values, bool save) {
     s.pipeline = static_cast<GraphicsPipeline>(static_cast<int>(values.get("pipeline", static_cast<int>(s.pipeline))));
     if (values.has("preset"))
         s.enhanced = EnhancedQuality::preset(static_cast<int>(values["preset"]));
+    s.enhanced.glow = values.get("glow", s.enhanced.glow);
+    s.enhanced.shafts = values.get("shafts", s.enhanced.shafts);
+    s.tree_shader = values.get("tree_shader", s.tree_shader);
     s.chrome_mapping = values.get("chrome_mapping", s.chrome_mapping);
     if (graphics_->apply_live(s) != Result::ok) return false;
     return !save || graphics_->persist(s) == Result::ok;

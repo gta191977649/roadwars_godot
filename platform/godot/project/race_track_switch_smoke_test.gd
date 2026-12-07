@@ -83,6 +83,9 @@ func run_test() -> void:
     key_event(KEY_F8, false)
     if not await pump():
         return
+    # Race Debug starts collapsed at the same scaled position as the competition fixture.
+    if not await click(Vector2(21,79) * float(host.get_debug_dpi_scale())):
+        return
     if not await click(host.get_race_debug_checkbox_position(1)):
         return
     initial = host.get_competition_state()

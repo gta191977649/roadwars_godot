@@ -46,9 +46,10 @@ class ParticleRandom {
     std::function<std::uint32_t()> draw_;
 };
 ParticleSettings vehicle_spark_settings(float special_effects_scalar);
-std::array<Vec3, 3> particle_triangle(float size);
-std::array<std::array<float, 2>, 3> particle_atlas_uv(std::uint32_t frame);
-std::array<std::array<float, 2>, 3> tire_particle_atlas_uv(std::uint32_t frame);
+// Evolving dimensions of a camera-facing effect, independent of any mesh or camera basis.
+struct ParticleShape {
+    float left{}, bottom{}, top{}, right{};
+};
 // Portable original lifecycle. The host displays these slots through native
 // Godot particle rendering; simulation state must not be approximated there.
 class ParticleEmitter {

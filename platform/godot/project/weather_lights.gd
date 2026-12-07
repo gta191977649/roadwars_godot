@@ -1,22 +1,17 @@
 extends Node3D
 
-const VisibilityPass := preload("res://light_visibility.gd")
 const CoronaShader := preload("res://corona.gdshader")
 var camera: Camera3D
 var sun: DirectionalLight3D
 var overlay: MeshInstance3D
-var history: VisibilityPass
-var compositor: Compositor
 var material := ShaderMaterial.new()
 var hidden_source := StandardMaterial3D.new()
 var billboard := QuadMesh.new()
 var emitters := {}
-var available: Array[int] = []
 var spots: Array[SpotLight3D] = []
 var fire: Array[OmniLight3D] = []
 var mist: FogVolume
 var mist_material := ShaderMaterial.new()
-var samples := PackedFloat32Array()
 var options := {}
 var active := false
 var forward_plus := RenderingServer.get_current_rendering_method() == "forward_plus"
@@ -28,13 +23,13 @@ func initialize(view: Camera3D):
     hidden_source.albedo_color = Color(0,0,0,0)
     material.shader = CoronaShader
     billboard.material = material
-    samples.resize(VisibilityPass.SLOTS*4)
-    for i in range(VisibilityPass.SLOTS-1,0,-1): available.append(i)
     process_priority = 90
     set_process(false)
     if not forward_plus: return
     var layer := Shader.new()
     layer.code = """shader_type fog;
+global uniform bool trackview_clock;
+global uniform float trackview_seconds;
 uniform sampler2D noise_map : filter_linear, repeat_enable;
 uniform sampler2D cover_map : filter_nearest, repeat_disable;
 uniform vec4 cover_bounds;
@@ -45,7 +40,7 @@ uniform float bank_depth;
 uniform vec3 mist_colour : source_color;
 void fog() {
     vec3 p = WORLD_POSITION;
-    vec2 drift = vec2(0.16,0.08)*TIME;
+    vec2 drift = vec2(0.16,0.08)*(trackview_clock ? trackview_seconds : TIME);
     vec2 field = (p.xz-drift+vec2(0.3,-0.2)*p.y)/256.0;
     float bank = textureLod(noise_map,field*0.085,0.0).r;
     float detail = textureLod(noise_map,field*0.24+0.39,0.0).r;
@@ -111,8 +106,9 @@ func _build_sprites(mesh: MeshInstance3D):
         mesh.add_child(sprite)
         var radius := clampf(maxf(box.size.x,box.size.y)*.65,.09,.36)
         sprite.set_instance_shader_parameter("world_radius",radius)
+        sprite.set_meta("headlight_energy_scale",mesh.get_meta("headlight_energy_scale",1.0))
         sprite.hide()
-        entry.sprites.append({"node":sprite,"slot":0})
+        entry.sprites.append({"node":sprite})
     _replace_source(mesh,options.get("Enhanced coronas",false))
 
 # The game's custom flare shaders write ALPHA explicitly. Override their draw material
@@ -132,7 +128,6 @@ func mesh_changed(mesh: MeshInstance3D):
 func remove_emitter(mesh: MeshInstance3D):
     if not emitters.has(mesh): return
     for e in emitters[mesh].sprites:
-        if e.slot: available.append(e.slot)
         e.node.free()
     _replace_source(mesh,false)
     emitters.erase(mesh)
@@ -140,9 +135,6 @@ func remove_emitter(mesh: MeshInstance3D):
 func disable():
     active = false
     set_process(false)
-    if history: history.enabled = false
-    if is_instance_valid(overlay):
-        overlay.mesh.surface_get_material(0).set_shader_parameter("history_ready",false)
     for mesh in emitters:
         _replace_source(mesh,false)
         for e in emitters[mesh].sprites: e.node.hide()
@@ -159,16 +151,6 @@ func configure(settings: Dictionary, light: DirectionalLight3D, shaft: MeshInsta
         return
     active = true
     if not forward_plus: settings["Enhanced coronas"] = false
-    if forward_plus and not history:
-        history = VisibilityPass.new()
-        compositor = Compositor.new()
-        compositor.compositor_effects = [history]
-        camera.compositor = compositor
-    if history:
-        history.profile = settings.timing or "--vfx-profile" in OS.get_cmdline_user_args()
-        history.enabled = settings["Enhanced coronas"] or (settings.sun_visible and
-            (settings["Sun shafts"] or settings["Sun glare"] or settings["Lens flare"]))
-        material.set_shader_parameter("light_history",history.texture)
     set_process(true)
     material.set_shader_parameter("fog_density",settings.fog_density)
     material.set_shader_parameter("intensity",settings.corona_energy)
@@ -177,10 +159,6 @@ func configure(settings: Dictionary, light: DirectionalLight3D, shaft: MeshInsta
     for mesh in emitters:
         _build_sprites(mesh)
         _replace_source(mesh,settings["Enhanced coronas"])
-    if overlay and history:
-        var shaft_material := overlay.mesh.surface_get_material(0) as ShaderMaterial
-        shaft_material.set_shader_parameter("light_history",history.texture)
-        shaft_material.set_shader_parameter("history_ready",true)
     if not settings["Particle lighting"] or settings.fire_energy<=0:
         for lamp in fire: lamp.hide()
     if forward_plus:
@@ -198,6 +176,14 @@ func configure(settings: Dictionary, light: DirectionalLight3D, shaft: MeshInsta
             mist_material.set_shader_parameter("base_height",settings.mist_height)
             mist_material.set_shader_parameter("mist_colour",settings.mist_colour)
             mist_material.set_shader_parameter("noise_map",settings.mist_noise)
+    while fire.size() < settings.fire_budget:
+        var lamp := OmniLight3D.new()
+        lamp.name = "CombatLight"
+        lamp.light_volumetric_fog_energy = .8
+        lamp.shadow_enabled = fire.size() < 2
+        lamp.hide()
+        add_child(lamp)
+        fire.append(lamp)
     while spots.size() < settings.budget:
         var spot := SpotLight3D.new()
         spot.name = "ProjectedHeadlight"
@@ -213,24 +199,12 @@ func configure(settings: Dictionary, light: DirectionalLight3D, shaft: MeshInsta
         spot.light_volumetric_fog_energy = 20.0 * settings.beam_density if settings.mist_density > 0 else 0.0
     _process(1.0/60.0)
 
-func _sample(slot: int, world: Vector3, depth: float, footprint: float):
-    var uv := camera.unproject_position(world)/camera.get_viewport().get_visible_rect().size
-    var base := slot*4
-    samples[base] = uv.x
-    samples[base+1] = uv.y
-    samples[base+2] = depth
-    samples[base+3] = footprint
-
 func _process(delta: float):
     if not active: return
-    samples.fill(0)
     var eye := camera.global_position
     if mist and mist.visible:
         mist.global_position = Vector3(eye.x,options.mist_height,eye.z)
     var candidates: Array = []
-    if options.sun_visible and overlay and overlay.visible:
-        var point := eye + sun.global_basis.z.normalized()*camera.far*.9
-        if not camera.is_position_behind(point): _sample(0,point,-1,2.0)
     var limit: float = options.corona_range*options.corona_range
     for mesh in emitters:
         var entry: Dictionary = emitters[mesh]
@@ -241,14 +215,7 @@ func _process(delta: float):
             var pos := sprite.global_position
             var d := eye.distance_squared_to(pos)
             var corona: bool = visible and options["Enhanced coronas"] and d<limit and camera.is_position_in_frustum(pos)
-            if corona and not e.slot and not available.is_empty():
-                e.slot = available.pop_back()
-                sprite.set_instance_shader_parameter("light_slot",e.slot)
-            elif not corona and e.slot:
-                available.append(e.slot)
-                e.slot = 0
-            sprite.visible = corona and e.slot != 0
-            if sprite.visible: _sample(e.slot,pos,-camera.to_local(pos).z,1.5)
+            sprite.visible = corona
             if visible and options["Headlight projection"] and d<2500.0:
                 candidates.append([d,sprite])
     candidates.sort_custom(func(a,b): return a[0]<b[0])
@@ -261,31 +228,15 @@ func _process(delta: float):
             spot.translate_object_local(Vector3(0,0,-0.12))
             spot.rotate_object_local(Vector3.RIGHT,-0.095)
             spot.light_color = Color(1,.93,.84)
-            spot.light_energy = options.headlight_energy*(1.0-smoothstep(30,50,sqrt(candidates[i][0])))
-    if history and history.enabled: history.submit(samples,camera.near,camera.far,clampf(delta,.001,.1))
+            spot.light_energy = options.headlight_energy*sprite.get_meta("headlight_energy_scale",1.0)*(1.0-smoothstep(30,50,sqrt(candidates[i][0])))
 
 func set_fire(lights: PackedVector4Array, ranges: PackedFloat32Array, colours := PackedColorArray()):
-    while fire.size() < lights.size():
-        var lamp := OmniLight3D.new()
-        lamp.name = "CombatLight"
-        lamp.light_volumetric_fog_energy = .8
-        add_child(lamp)
-        fire.append(lamp)
     for i in fire.size():
         var lamp := fire[i]
         lamp.visible = active and i<lights.size()
         if lamp.visible:
             var p := lights[i]
-            lamp.shadow_enabled = i < 2
             lamp.global_position = Vector3(p.x,p.y,p.z)
             lamp.light_energy = p.w
             lamp.omni_range = ranges[i]
             lamp.light_color = colours[i] if i < colours.size() else Color(1.0,.57,.22)
-
-func visibility_gpu_ms() -> float:
-    return history.last_gpu_ms() if history and active else -1.0
-
-func _exit_tree():
-    if is_instance_valid(camera) and camera.compositor == compositor: camera.compositor = null
-    if history:
-        history.release()

@@ -1,6 +1,6 @@
 #include "platform/godot/extension/engine_audio_adapter.hpp"
 #include "platform/godot/extension/frame_trace.hpp"
-#include "platform/godot/rendering/entity_state_bridge.hpp"
+#include "platform/godot/rendering/entity_scene.hpp"
 #include <cmath>
 #include <cstring>
 #include <godot_cpp/core/memory.hpp>
@@ -60,7 +60,7 @@ EngineAudioAdapter::EngineAudioAdapter(godot::Node& owner, std::string_view voic
     : owner_(owner) {
     trace_resource(FrameResource::audio_voice, voice_name);
     if (spatial) {
-        spatial_player_ = GodotEntityStateBridge::attach<godot::AudioStreamPlayer3D>(
+        spatial_player_ = GodotEntityScene::attach<godot::AudioStreamPlayer3D>(
             owner_, godot::String::utf8(voice_name.data(), voice_name.size()));
         spatial_player_->set_max_polyphony(1);
         spatial_player_->set_attenuation_model(
@@ -72,7 +72,7 @@ EngineAudioAdapter::EngineAudioAdapter(godot::Node& owner, std::string_view voic
             godot::AudioStreamPlayer3D::DOPPLER_TRACKING_DISABLED);
         spatial_player_->set_process_mode(godot::Node::PROCESS_MODE_PAUSABLE);
     } else {
-        player_ = GodotEntityStateBridge::attach<godot::AudioStreamPlayer>(
+        player_ = GodotEntityScene::attach<godot::AudioStreamPlayer>(
             owner_, godot::String::utf8(voice_name.data(), voice_name.size()));
         player_->set_max_polyphony(1);
         player_->set_process_mode(godot::Node::PROCESS_MODE_PAUSABLE);

@@ -8,6 +8,8 @@ from PIL import Image, ImageChops
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--allow-draw-reduction', action='store_true',
+                        help='Allow engine batching to reduce draw counts while preserving pixels/state')
     parser.add_argument('before', type=Path)
     parser.add_argument('after', type=Path)
     args = parser.parse_args()
@@ -21,7 +23,9 @@ def main():
                     'replaying', 'loadouts', 'diagnostic_seed'):
             if initial['race'].get(key) != final['race'].get(key):
                 raise AssertionError('Gameplay state changed: ' + scenario + '/' + key)
-        if initial['draw_calls'] != final['draw_calls']:
+        counts_valid = (len(initial['draw_calls']) == len(final['draw_calls']) and
+                        sum(final['draw_calls']) <= sum(initial['draw_calls'])) if args.allow_draw_reduction else initial['draw_calls'] == final['draw_calls']
+        if not counts_valid:
             raise AssertionError('Per-frame draw counts changed: ' + scenario)
         images = [Image.open(directory / (scenario + '.png')).convert('RGB')
                   for directory in (args.before, args.after)]

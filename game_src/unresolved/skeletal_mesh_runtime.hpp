@@ -13,7 +13,13 @@ class SkeletalMeshRuntime {
                   std::string& error);
     Result advance(float delta);
     void reset();
-    const MeshPart& geometry() const { return transformed_; }
+    const MeshPart& source_mesh() const { return original_; }
+    std::span<const std::uint16_t> bone_vertices(std::size_t bone) const {
+        return bones_.at(bone).vertices;
+    }
+    const std::array<float, 16>& bone_matrix(std::size_t bone) const {
+        return matrices_.at(bone * frames_ + frame_);
+    }
     std::size_t frame() const { return frame_; }
     std::size_t frame_count() const { return frames_; }
     std::size_t bone_count() const { return bones_.size(); }
@@ -23,8 +29,7 @@ class SkeletalMeshRuntime {
     struct Bone {
         std::vector<std::uint16_t> vertices;
     };
-    void transform();
-    MeshPart original_, transformed_;
+    MeshPart original_;
     std::vector<Bone> bones_;
     std::vector<std::array<float, 16>> matrices_;
     std::size_t frames_{}, frame_{};

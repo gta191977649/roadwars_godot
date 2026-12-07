@@ -1,6 +1,6 @@
 #pragma once
 #include "game_src/core/graphics_settings.hpp"
-#include "game_src/unresolved/frontend_canvas.hpp"
+#include "game_src/interfaces/frontend_presentation.hpp"
 #include "game_src/unresolved/frontend_custom.hpp"
 #include "game_src/unresolved/garage_session.hpp"
 #include "game_src/unresolved/race_loadout.hpp"
@@ -11,7 +11,6 @@
 #include <optional>
 
 namespace roadwars {
-class FrontendVideo;
 class FrontendScene;
 struct SeasonFactoryState;
 struct FrontendVideoAudio;
@@ -45,12 +44,12 @@ struct FrontendRaceRequest {
 };
 class MenuFrontend {
   public:
-    MenuFrontend(ResourceStore&, Renderer&, GraphicsSettingsHost* graphics = nullptr);
+    MenuFrontend(ResourceStore&, std::unique_ptr<FrontendPresentation>, GraphicsSettingsHost* graphics = nullptr);
     ~MenuFrontend();
     MenuFrontend(const MenuFrontend&) = delete;
     MenuFrontend& operator=(const MenuFrontend&) = delete;
     Result start(std::string& error, std::string_view initial_screen = "publisher_1");
-    Result show_pause(std::span<const HudQuad> backdrop, std::string& error,
+    Result show_pause(FrontendLayerState backdrop, std::string& error,
                       bool race_finished = false, bool replay_available = true,
                       bool season = false);
     Result advance(double elapsed, const FrontendInput&, std::string& error);
@@ -89,7 +88,7 @@ class MenuFrontend {
     }
     std::vector<std::string> take_sound_events();
     std::span<const FrontendSelection> selections() const { return selections_; }
-    std::span<const HudQuad> commands() const { return canvas_.commands(); }
+    FrontendLayerState commands() const { return canvas_.commands(); }
     void set_race_seed(std::uint32_t seed) { race_request_.seed = seed; }
     const FrontendRaceRequest& race_request() const { return race_request_; }
     bool race_requested() const {
@@ -139,7 +138,7 @@ class MenuFrontend {
     void configure_sound_rows();
     Result commit_sound_options(std::string& error);
     Result prepare_attract(std::string& error);
-    Renderer& renderer_;
+    std::unique_ptr<FrontendPresentation> presentation_;
     GraphicsSettingsHost* graphics_host_{};
     std::unique_ptr<GraphicsSettingsTransaction> graphics_;
     double graphics_time_{};
@@ -148,8 +147,8 @@ class MenuFrontend {
     void refresh_graphics_rows();
     Result advance_graphics(double, const FrontendInput&, std::string&);
     void edit_graphics(std::string_view id, int direction);
-    FrontendCanvas canvas_;
-    std::unique_ptr<FrontendVideo> video_;
+    FrontendCanvas& canvas_;
+    std::unique_ptr<FrontendMovie> video_;
     std::unique_ptr<FrontendScene> scene_;
     std::array<std::unique_ptr<FrontendScene>, 7> prepared_garage_;
     std::array<std::vector<FrontendOptionRow>, 7> prepared_garage_rows_;
@@ -162,15 +161,13 @@ class MenuFrontend {
     std::vector<std::string> garage_confirmations_;
     std::size_t garage_confirmation_index_{};
     std::string garage_message_;
-    std::vector<HudQuad> garage_modal_backdrop_;
+    FrontendLayerState garage_modal_backdrop_;
     bool garage_confirm_yes_{};
     Result refresh_garage(bool select_initial, std::string& error);
     Result advance_garage(double, const FrontendInput&, std::string&);
     Result commit_garage(GarageSelection, bool confirmed, std::string&);
     Result draw_garage_modal(std::string& error);
     Result advance_garage_loading(double elapsed, std::string& error);
-    FrontendSprite video_frame_;
-    int video_index_{-1};
     std::string screen_, title_, action_, variant_, character_{"ANIMAL"}, track_{"DARK FOREST"};
     std::string connection_{"IPX"};
     std::string assertion_message_;
@@ -180,7 +177,7 @@ class MenuFrontend {
     float sfx_gain_{1}, music_gain_{1};
     std::vector<FrontendSelection> selections_;
     FrontendCustomState custom_;
-    std::vector<HudQuad> backdrop_;
+    FrontendLayerState backdrop_;
     std::map<std::string, std::vector<FrontendOptionRow>> option_values_;
     FrontendInput previous_;
     double time_{}, exit_time_{-1}, fade_seconds_{.3}, timeout_seconds_{};

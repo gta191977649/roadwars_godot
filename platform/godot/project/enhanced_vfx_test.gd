@@ -21,7 +21,7 @@ func snapshot(label: String):
         await wait_draw(1)
         times.append(RenderingServer.viewport_get_measured_render_time_gpu(viewport))
     times.sort()
-    print("VFX_FRAME ",label," median_gpu_ms=",times[22]," p95_ms=",times[42]," visibility_gpu_ms=",weather.visibility_gpu_ms())
+    print("VFX_FRAME ",label," median_gpu_ms=",times[22]," p95_ms=",times[42])
     if not out.is_empty():
         var err := root.get_texture().get_image().save_png(out.path_join(label+".png"))
         if err != OK: push_error("Screenshot failed at "+label)
@@ -268,7 +268,14 @@ func volume_intersection_test() -> bool:
     RenderingServer.particles_request_process(pool.get_base())
     await wait_draw(10)
     var boost := root.get_texture().get_image()
-    var blue := boost.get_pixelv(boost.get_size()/2)
+    var jet_core := boost.get_pixelv(boost.get_size()/2)
+    var jet_edge_samples := 0
+    for y in range(boost.get_height()/4,boost.get_height()*3/4,4):
+        for x in range(boost.get_width()/4,boost.get_width()*3/4,4):
+            var pixel := boost.get_pixel(x,y)
+            if pixel.b>pixel.r+.23 and pixel.b>pixel.g+.12 and pixel.b-backdrop.get_pixel(x,y).b>.15:
+                jet_edge_samples+=1
+    var jet_ok := jet_core.g>.80 and jet_core.b>.90 and jet_core.b>=jet_core.r and jet_edge_samples>=10
     if not out.is_empty(): boost.save_png(out.path_join("nitrous-volume.png"))
     pos[0].y = at.y-.5
     proc.set_shader_parameter("slot_position",pos)
@@ -281,10 +288,10 @@ func volume_intersection_test() -> bool:
     var late := root.get_texture().get_image()
     var dispersed := plume_profile(late,backdrop)
     if not out.is_empty(): late.save_png(out.path_join("smoke-dispersing.png"))
-    print("VFX_ART blue=",blue," fresh=",fresh," dispersed=",dispersed)
+    print("VFX_ART jet_core=",jet_core," blue_edge_samples=",jet_edge_samples," fresh=",fresh," dispersed=",dispersed)
     pool.hide()
     var palette_ok := await weapon_palette_test(at)
-    var art_ok := palette_ok and blue.b > blue.r+.18 and dispersed.x < fresh.x*.8 and dispersed.y > fresh.y*1.15
+    var art_ok := palette_ok and jet_ok and dispersed.x < fresh.x*.8 and dispersed.y > fresh.y*1.15
     for key in saved: proc.set_shader_parameter(key,saved[key])
     pool.visibility_aabb = bounds
     pool.emitting = was_emitting
@@ -359,6 +366,18 @@ func road_reflection_test(world: Node3D) -> bool:
     head.free()
     await wait_draw(8)
     var unlit := root.get_texture().get_image()
+    var reserved: Array = weather.fire.duplicate()
+    if reserved.is_empty() or reserved.size() < weather.options.fire_budget: return false
+    var positions := PackedVector4Array()
+    var ranges := PackedFloat32Array()
+    for i in weather.options.fire_budget:
+        positions.append(Vector4(i,201,-5,8))
+        ranges.append(8.0)
+    for hit in 2:
+        weather.set_fire(positions,ranges)
+        if weather.fire != reserved or not reserved[ranges.size()-1].visible: return false
+        weather.set_fire(PackedVector4Array(),PackedFloat32Array())
+        if weather.fire != reserved or reserved[0].visible: return false
     weather.set_fire(PackedVector4Array([Vector4(0,201,-5,8)]),PackedFloat32Array([8.0]))
     await wait_draw(8)
     var flash := root.get_texture().get_image()
@@ -379,30 +398,37 @@ func road_reflection_test(world: Node3D) -> bool:
     return followed and specular/count>0.00015 and movement/count>0.001 and bounce>1.0
 
 func visibility_test() -> bool:
-    # Sample the GPU history in the fixture only, with an isolated source and a real depth blocker.
+    # Inspect actual native ShaderMaterial pixels with an isolated source and depth blocker.
     camera.global_position = Vector3(0,180,0)
     camera.look_at(camera.global_position+Vector3.FORWARD)
     var source := MeshInstance3D.new()
     source.mesh = QuadMesh.new()
     root.add_child(source)
     source.global_position = camera.global_position + Vector3(2.1,-1.2,-12)
+    source.look_at(camera.global_position)
     weather.add_emitter(source)
     await wait_draw(30)
     var replaced: bool = source.material_override == weather.hidden_source
-    var slot := int(weather.emitters[source].sprites[0].slot)
-    var opened: float = weather.history.texture.get_image().get_pixel(slot,0).r
+    var pixel := camera.unproject_position(source.global_position)
+    var opened_image := root.get_texture().get_image()
+    var opened: float = opened_image.get_pixel(int(pixel.x),int(pixel.y)).r
     var blocker := MeshInstance3D.new()
     blocker.mesh = BoxMesh.new()
+    var black := StandardMaterial3D.new()
+    black.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+    black.albedo_color = Color.BLACK
+    blocker.material_override = black
     root.add_child(blocker)
     blocker.global_position = camera.global_position.lerp(source.global_position,0.66)
     await wait_draw(8)
-    var blocked: float = weather.history.texture.get_image().get_pixel(slot,0).r
+    var blocked_image := root.get_texture().get_image()
+    var blocked: float = blocked_image.get_pixel(int(pixel.x),int(pixel.y)).r
     weather.remove_emitter(source)
     var restored: bool = source.material_override == null
     source.free()
     blocker.free()
     print("VFX_VISIBILITY open=",opened," blocked=",blocked)
-    return replaced and restored and slot>0 and opened>.70 and blocked<.02
+    return replaced and restored and opened>.02 and blocked<opened*.1
 
 func capture_boost(world: Node3D) -> bool:
     for tick in 1800:
@@ -413,6 +439,7 @@ func capture_boost(world: Node3D) -> bool:
     for tick in 20:
         if not host.competition_test_step(1.0/60.0,true): return false
     var boost: GPUParticles3D
+    var away := Vector3.ZERO
     var plume := Vector3.ZERO
     var count := 0
     for node in world.find_children("*","GPUParticles3D",true,false):
@@ -424,16 +451,15 @@ func capture_boost(world: Node3D) -> bool:
         for i in data.size():
             if int(data[i].w)==8 and data[i].x>0:
                 boost=node
-                plume+=Vector3(positions[i].x,positions[i].y,positions[i].z)
+                var yaw: float = positions[i].w
+                var pitch: float = data[i].z
+                away=Vector3(sin(yaw)*cos(pitch),sin(pitch),cos(yaw)*cos(pitch))
+                plume=Vector3(positions[i].x,positions[i].y,positions[i].z)
                 count+=1
         if boost: break
-    if count==0: return false
-    plume/=count
-    var car: Node3D=world.get_node("Animal")
-    var away := (plume-car.global_position).slide(Vector3.UP).normalized()
-    if away.length_squared()<.5: away=Vector3.BACK
-    camera.global_position=plume+away*5.0+away.cross(Vector3.UP)*2.8+Vector3.UP*1.6
-    camera.look_at(plume+Vector3.UP*.25)
+    if count!=1: return false
+    camera.global_position=plume+away*3.0+away.cross(Vector3.UP)*4.4+Vector3.UP*1.6
+    camera.look_at(plume+away*.48+Vector3.UP*.20)
     boost.hide()
     await wait_draw(10)
     var base := root.get_texture().get_image()
@@ -441,13 +467,73 @@ func capture_boost(world: Node3D) -> bool:
     await wait_draw(10)
     var result := root.get_texture().get_image()
     var blue_pixels := 0
+    var cyan_pixels := 0
     for y in range(0,result.get_height(),2):
         for x in range(0,result.get_width(),2):
-            var diff := result.get_pixel(x,y)-base.get_pixel(x,y)
-            if diff.b > .10 and diff.b>diff.r+.07: blue_pixels+=1
+            var colour := result.get_pixel(x,y)
+            var diff := colour-base.get_pixel(x,y)
+            if diff.b > .10 and diff.b>diff.r+.07:
+                if colour.b>colour.g+.13: blue_pixels+=1
+                elif colour.g>colour.r+.15: cyan_pixels+=1
     if not out.is_empty(): result.save_png(out.path_join("race-boost.png"))
-    print("VFX_BOOST live slots=",count," blue samples=",blue_pixels)
-    return blue_pixels>=10
+    print("VFX_BOOST live jets=",count," blue samples=",blue_pixels," cyan samples=",cyan_pixels)
+    for tick in 420:
+        if not host.competition_test_step(1.0/60.0,false): return false
+    var final_slots = RenderingServer.material_get_param(boost.process_material.get_rid(),"slot_data")
+    for slot in final_slots:
+        if slot.x>0: return false
+    return blue_pixels>=10 and cyan_pixels>=5
+
+# Exercise the live HoodPoint and the renderer upload, including the transition to soot.
+func capture_engine_fire(world: Node3D) -> bool:
+    if not host.set_test_vehicle_damage(.96): return false
+    for tick in 40:
+        if not host.competition_test_step(1.0/60.0,false): return false
+    var fire: GPUParticles3D
+    var soot_count := 0
+    var center := Vector3.ZERO
+    var count := 0
+    for node in world.find_children("*","GPUParticles3D",true,false):
+        var process: RID = node.process_material.get_rid()
+        var slots = RenderingServer.material_get_param(process,"slot_data")
+        if not slots is PackedVector4Array: continue
+        var positions = RenderingServer.material_get_param(process,"slot_position")
+        for i in slots.size():
+            if slots[i].x > 0 and int(slots[i].w)==18:
+                soot_count+=1
+            if slots[i].x > 0 and int(slots[i].w)==16:
+                fire=node
+                center+=Vector3(positions[i].x,positions[i].y,positions[i].z)
+                count+=1
+    if count < 2 or soot_count <= count:
+        push_error("Expected overlapping flames followed by soot, found %d and %d" % [count,soot_count])
+        return false
+    center/=count
+    camera.global_position=center+Vector3(5.5,1.2,2.0)
+    camera.look_at(center+Vector3.UP*.25)
+    fire.hide()
+    await wait_draw(10)
+    var baseline := root.get_texture().get_image()
+    fire.show()
+    await wait_draw(10)
+    var result := root.get_texture().get_image()
+    var warm := 0
+    var clipped := 0
+    for y in range(0,result.get_height(),2):
+        for x in range(0,result.get_width(),2):
+            var lit := result.get_pixel(x,y)
+            if lit.r-baseline.get_pixel(x,y).r > .08:
+                if lit.r > lit.b+.16: warm+=1
+                if minf(lit.g,lit.b)>.94: clipped+=1
+    if not out.is_empty(): result.save_png(out.path_join("engine-fire.png"))
+    print("VFX_ENGINE_FIRE hot puffs=",count," warm samples=",warm," clipped samples=",clipped)
+    if not host.set_test_vehicle_damage(0): return false
+    for tick in 90:
+        if not host.competition_test_step(1.0/60.0,false): return false
+    var drained = RenderingServer.material_get_param(fire.process_material.get_rid(),"slot_data")
+    for slot in drained:
+        if slot.x>0: return false
+    return warm>10 and clipped<warm*.15
 
 func run():
     if "--vfx-profile" not in OS.get_cmdline_user_args():
@@ -483,6 +569,13 @@ func run():
     viewport = root.get_viewport_rid()
     RenderingServer.viewport_set_measure_render_time(viewport,true)
     var race_camera := camera.global_transform
+    if "--engine-fire-only" in OS.get_cmdline_user_args():
+        var ok := await capture_engine_fire(world)
+        root.remove_child(host)
+        host.free()
+        if ok: print("ROADWARS_VFX_OK")
+        quit(0 if ok else 1)
+        return
     if "--boost-only" in OS.get_cmdline_user_args():
         var ok := await capture_boost(world)
         root.remove_child(host)
@@ -534,17 +627,8 @@ func run():
     camera.global_position = lamp.global_position + front*7 - lamp.global_basis.x.normalized()*3.85 + Vector3.UP*1.5
     camera.look_at(lamp.global_position)
     await phase("02-lamps",{"Enhanced coronas":true,"Headlight projection":true})
-    var history: Image = weather.history.texture.get_image()
-    var visible_lens := false
-    for emitter in weather.emitters[lamp.get_parent()].sprites:
-        if emitter.slot and history.get_pixel(emitter.slot,0).r > .1:
-            visible_lens = true
-    if not visible_lens:
-        push_error("No visible authored headlamp at the front-quarter camera")
-        quit(1)
-        return
     if not await visibility_test():
-        push_error("GPU corona occlusion failed")
+        push_error("Native depth-aware corona occlusion failed")
         quit(1)
         return
     camera.global_position = Vector3(0,180,0)

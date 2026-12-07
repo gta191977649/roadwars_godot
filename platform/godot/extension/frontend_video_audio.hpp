@@ -1,6 +1,6 @@
 #pragma once
 #include "game_src/unresolved/engine_audio.hpp"
-#include "game_src/unresolved/frontend_video.hpp"
+#include "platform/godot/presentation/frontend_video.hpp"
 
 namespace roadwars {
 // Host codec conversion only. Portable code retains encoded data and playback timing.
