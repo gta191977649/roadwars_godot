@@ -15,6 +15,8 @@ func register_material(mat: ShaderMaterial) -> void:
     if not "station_skylight_map" in mat.shader.code: return
     materials[mat.get_instance_id()] = weakref(mat)
     if active >= 0: _bind(mat,openings[active])
+    var next := mat.next_pass as ShaderMaterial
+    if next: register_material(next)
 
 func _bind(mat: ShaderMaterial, opening: Dictionary) -> void:
     mat.set_shader_parameter("station_skylight_enabled",enabled)

@@ -130,6 +130,11 @@ func finish_room(focus: Vector3, vehicle_stand: bool, ray_shader: Shader, camera
             lamp.light_energy *= .55
             lamp.light_color = Color(1.,.83,.64)
     if vehicle_stand:
+        var headlights := preload("res://weather_lights.gd").new()
+        headlights.name="VehicleHeadlights"
+        add_child(headlights)
+        headlights.initialize(camera)
+        headlights.configure_garage()
         var roof: Node = null
         for part in get_parent().find_children("*","Node3D",true,false):
             if String(part.name).to_lower() == "roof":

@@ -3,6 +3,7 @@
 namespace roadwars::shaders {
 inline constexpr std::string_view sun_glare = R"RWSHADER(@RW_SUN_GLARE@)RWSHADER";
 inline constexpr std::string_view vehicle_reflection = R"RWSHADER(@RW_VEHICLE_REFLECTION@)RWSHADER";
+inline constexpr std::string_view vehicle_glass = R"RWSHADER(@RW_VEHICLE_GLASS@)RWSHADER";
 inline constexpr std::string_view original_surface = R"RWSHADER(@RW_SURFACE_SHADER@)RWSHADER";
 inline constexpr std::string_view open_water = R"RWSHADER(@RW_OPEN_WATER@)RWSHADER";
 inline constexpr std::string_view tunnel_shafts = R"RWSHADER(@RW_TUNNEL_SHAFTS@)RWSHADER";

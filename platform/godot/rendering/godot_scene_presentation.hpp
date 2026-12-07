@@ -165,6 +165,7 @@ class GodotScenePresentation final {
     void configure_vehicle_reflection(const godot::Ref<godot::ShaderMaterial>&,
                                       const MaterialSettings&, bool enhanced);
     godot::Ref<godot::Shader> vehicle_reflection_shader_;
+    godot::Ref<godot::Shader> vehicle_glass_shader_;
     void refresh_surface_shaders();
     void update_particle_materials();
     godot::PackedVector4Array particle_fire_;

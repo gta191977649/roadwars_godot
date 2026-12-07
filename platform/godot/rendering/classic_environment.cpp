@@ -225,6 +225,9 @@ void GodotScenePresentation::configure_cloud_shadow(const godot::Ref<godot::Shad
     mat->set_shader_parameter("cloud_shadow_strength", vfx_active() && classic_.sunlight && classic_.cloud_shadows && classic_.clouds
         ? classic_.cloud_shade : 0.f);
     if (light_) mat->set_shader_parameter("weather_sun", light_->get_transform().basis.get_column(2).normalized());
+    const godot::Ref<godot::ShaderMaterial> next = mat->get_next_pass();
+    if (next.is_valid() && next->get_shader() == vehicle_glass_shader_)
+        configure_cloud_shadow(next);
 }
 float GodotScenePresentation::sun_aperture() const {
     if (!light_ || ridge_samples_.size()!=64) return 1.f;

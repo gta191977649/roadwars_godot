@@ -421,6 +421,7 @@ MaterialHandle RacePresentation::material(ResourceStore& resources, const std::s
         auto settings = surface_settings(part, flags, shared_paint->second.transparency);
         settings.texture_name = base + "/" + part.texture;
         settings.vehicle_paint = true;
+        settings.undamaged_paint = shared_paint->second.undamaged;
         if (chrome)
             settings.chrome_map = chrome_texture_;
         const auto handle = state_.define_material(shared_paint->second.handle, settings);
@@ -1392,8 +1393,14 @@ Result RacePresentation::update_damage_visual(ResourceStore& resources,
             if (!handle.value)
                 return Result::unavailable;
             textures_.push_back(handle);
+            const auto& pristine = source.undamaged_paint();
+            const auto undamaged =
+                state_.define_texture(pristine.width, pristine.height, pristine.rgba);
+            if (!undamaged.value)
+                return Result::unavailable;
+            textures_.push_back(undamaged);
             cached = damage_paint_textures_.emplace(key, DamagePaintTexture{
-                handle, source.texture_transparency(), source.paint_revision()}).first;
+                handle, undamaged, source.texture_transparency(), source.paint_revision()}).first;
         }
         visual.paint = &cached->second;
     }
@@ -1446,6 +1453,7 @@ Result RacePresentation::update_damage_visual(ResourceStore& resources,
                             surface_settings(part, node->flags, source.texture_transparency());
                         settings.texture_name = std::string(source.texture_path());
                         settings.vehicle_paint = true;
+                        settings.undamaged_paint = visual.paint->undamaged;
                         if (chrome)
                             settings.chrome_map = chrome_texture_;
                         surface = state_.define_material(visual.paint->handle, settings);

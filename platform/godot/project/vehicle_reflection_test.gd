@@ -3,7 +3,7 @@ extends SceneTree
 var host
 var out := ""
 var camera: Camera3D
-var reflective_tire := false
+var invalid_wheel_pass := false
 
 func _initialize():
     call_deferred("run")
@@ -21,10 +21,15 @@ func passes(node: Node) -> Dictionary:
         for i in mesh.mesh.get_surface_count():
             var mat := mesh.get_active_material(i) as ShaderMaterial
             if not mat: continue
-            var pass_ := mat.next_pass as ShaderMaterial
+            var holder := mat
+            var pass_ := holder.next_pass as ShaderMaterial
+            while pass_ and "uniform vec2 glass_lens" not in pass_.shader.code:
+                holder=pass_
+                pass_=holder.next_pass as ShaderMaterial
             if not pass_ or "uniform vec2 glass_lens" not in pass_.shader.code: continue
-            if "#define RW_TIRE" in mat.shader.code: reflective_tire=true
-            result[mat]=mat.next_pass
+            if "vec3 tread_slope" in mat.shader.code and not pass_.get_shader_parameter("wheel_atlas"):
+                invalid_wheel_pass=true
+            result[holder]=pass_
     return result
 
 func compare(scene: String, layers: Dictionary) -> bool:
@@ -62,6 +67,13 @@ func colour_probe(layer: ShaderMaterial) -> bool:
     base.shading_mode=BaseMaterial3D.SHADING_MODE_UNSHADED
     base.albedo_color=Color(.06,.06,.06)
     base.next_pass=layer.duplicate()
+    base.next_pass.set_shader_parameter("reflection_energy",1.0)
+    base.next_pass.set_shader_parameter("vehicle_damage_enabled",false)
+    base.next_pass.set_shader_parameter("wheel_atlas",false)
+    base.next_pass.set_shader_parameter("finish_metal_a",Vector4.ZERO)
+    base.next_pass.set_shader_parameter("finish_metal_b",Vector4.ZERO)
+    base.next_pass.set_shader_parameter("coverage_scale",1.0)
+    base.next_pass.set_shader_parameter("vertex_alpha_override",1.0)
     base.next_pass.set_shader_parameter("finish_tile",Vector2(-1,-1))
     base.next_pass.set_shader_parameter("glass_lens",Vector2(1,0))
     base.next_pass.set_shader_parameter("diffuse_map",null)
@@ -99,15 +111,99 @@ func colour_probe(layer: ShaderMaterial) -> bool:
     base.next_pass.set_shader_parameter("finish_tile",Vector2.ZERO)
     await frame()
     var trim := viewport.get_texture().get_image().get_pixel(128,96)
+    # Metal receives its own response even on the same black enamel mask.
+    base.next_pass.set_shader_parameter("vehicle_finishes",ImageTexture.create_from_image(paint_mask))
+    base.next_pass.set_shader_parameter("finish_metal_a",Vector4(0,0,256,256))
+    await frame()
+    var metal := viewport.get_texture().get_image().get_pixel(128,96)
+    base.next_pass.set_shader_parameter("finish_metal_a",Vector4.ZERO)
+    base.next_pass.set_shader_parameter("finish_tile",Vector2(-1,-1))
+    base.next_pass.set_shader_parameter("glass_lens",Vector2.ZERO)
+    base.next_pass.set_shader_parameter("wheel_atlas",true)
+    # The same reflected target must appear on a hub but never on the tire tread.
+    var arrays := pane.mesh.surface_get_arrays(0)
+    var coordinates: PackedVector2Array = arrays[Mesh.ARRAY_TEX_UV]
+    for i in coordinates.size(): coordinates[i]=Vector2(27.0/256.0,-27.0/256.0)
+    arrays[Mesh.ARRAY_TEX_UV]=coordinates
+    var wheel_mesh := ArrayMesh.new()
+    wheel_mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES,arrays)
+    pane.mesh=wheel_mesh
+    await frame()
+    var rim := viewport.get_texture().get_image().get_pixel(128,96)
+    for i in coordinates.size(): coordinates[i]=Vector2(.5,-.90)
+    arrays[Mesh.ARRAY_TEX_UV]=coordinates
+    var tread_mesh := ArrayMesh.new()
+    tread_mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES,arrays)
+    pane.mesh=tread_mesh
+    await frame()
+    var rubber := viewport.get_texture().get_image().get_pixel(128,96)
     base.next_pass=null
     await frame()
     var bare := viewport.get_texture().get_image().get_pixel(128,96)
     viewport.free()
-    print("VEHICLE_SSR probe=",samples," lens=",lens," paint=",paint)
+    print("VEHICLE_SSR probe=",samples," lens=",lens," paint=",paint,
+        " metal=",metal," rim=",rim," rubber=",rubber)
     var glass: Color = samples[1]
     var glass_response := glass.srgb_to_linear().b - bare.srgb_to_linear().b
     return (samples[0].r > samples[1].r + .03 and glass_response > .074
-        and glass.b > lens.b and lens.b > paint.b and paint.b > bare.b and trim == bare)
+        and glass.b > paint.b and lens.b > bare.b and paint.b > bare.b and trim == bare
+        and metal.b > paint.b and rim.b > bare.b and rubber == bare)
+
+func glass_probe(layer: ShaderMaterial) -> bool:
+    var viewport := SubViewport.new()
+    viewport.size=Vector2i(128,128)
+    viewport.own_world_3d=true
+    viewport.render_target_update_mode=SubViewport.UPDATE_ALWAYS
+    root.add_child(viewport)
+    var eye := Camera3D.new()
+    viewport.add_child(eye)
+    var pane := MeshInstance3D.new()
+    pane.mesh=QuadMesh.new()
+    pane.mesh.size=Vector2(2,2)
+    pane.position.z=-3
+    var glazing := layer.duplicate() as ShaderMaterial
+    glazing.next_pass=null
+    glazing.set_shader_parameter("vehicle_track_glass",false)
+    glazing.set_shader_parameter("has_cover",false)
+    glazing.set_shader_parameter("cloud_shadow_strength",0.0)
+    glazing.set_shader_parameter("whole_glass",true)
+    glazing.set_shader_parameter("diffuse_map",null)
+    glazing.set_shader_parameter("coverage_scale",1.0)
+    glazing.set_shader_parameter("vertex_alpha_override",1.0)
+    glazing.set_shader_parameter("alpha_cutoff",0.0)
+    pane.material_override=glazing
+    viewport.add_child(pane)
+    var background := MeshInstance3D.new()
+    background.mesh=QuadMesh.new()
+    background.mesh.size=Vector2(4,4)
+    background.position.z=-4
+    var pigment := StandardMaterial3D.new()
+    pigment.shading_mode=BaseMaterial3D.SHADING_MODE_UNSHADED
+    background.material_override=pigment
+    viewport.add_child(background)
+    var samples := []
+    for colour in [Color.RED,Color.BLUE]:
+        pigment.albedo_color=colour
+        await frame()
+        samples.append(viewport.get_texture().get_image().get_pixel(64,64).srgb_to_linear())
+    var sun := DirectionalLight3D.new()
+    sun.light_energy=3.0
+    viewport.add_child(sun)
+    glazing.set_shader_parameter("vehicle_directional_specular",0.0)
+    await frame()
+    var overcast := viewport.get_texture().get_image().get_pixel(64,64).srgb_to_linear()
+    glazing.set_shader_parameter("vehicle_directional_specular",1.0)
+    await frame()
+    var sunny := viewport.get_texture().get_image().get_pixel(64,64).srgb_to_linear()
+    pane.visible=false
+    await frame()
+    var unobstructed := viewport.get_texture().get_image().get_pixel(64,64).srgb_to_linear()
+    viewport.free()
+    print("VEHICLE_GLASS blocked backgrounds=",samples," unobstructed=",unobstructed)
+    print("VEHICLE_GLASS directional specular off=",overcast," on=",sunny)
+    return (samples[0].is_equal_approx(samples[1]) and samples[0].r<.03
+        and samples[0].g<.03 and samples[0].b<.03 and unobstructed.b>.8
+        and sunny.r+sunny.g+sunny.b > overcast.r+overcast.g+overcast.b+.08)
 
 func run():
     for arg in OS.get_cmdline_user_args():
@@ -140,14 +236,21 @@ func run():
         host.preview_frontend_screen("modify_vehicle",3.0,"")
     await frame()
     var layers := passes(host)
-    var ok := not layers.is_empty() and not reflective_tire
+    var ok := not layers.is_empty() and not invalid_wheel_pass
     if ok: ok=await compare("race" if race else "garage",layers)
     if race and not layers.is_empty():
         var probe := await colour_probe(layers.values()[0])
+        var glazing_ok := false
+        for holder in layers:
+            if "Smoked black glazing" in holder.shader.code:
+                glazing_ok=await glass_probe(holder)
+                break
         host.classic_graphics_debug({"enhanced":false})
         var cleared := passes(host).is_empty()
-        ok=ok and probe and cleared
+        ok=ok and probe and glazing_ok and cleared
     root.remove_child(host)
     host.free()
+    var drained_at := Time.get_ticks_msec()+200
+    while Time.get_ticks_msec()<drained_at: await process_frame
     if ok: print("ROADWARS_REFLECTION_OK")
     quit(0 if ok else 1)

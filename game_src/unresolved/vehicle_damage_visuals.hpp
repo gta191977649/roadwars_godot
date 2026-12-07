@@ -78,6 +78,8 @@ class VehicleDamageVisuals {
         return index < 4 ? body_.at(index) : terminal_body_.value();
     }
     const Bitmap& paint() const { return paint_->bitmap; }
+    // Read-only livery reference for host material finishing; damage state is unchanged.
+    const Bitmap& undamaged_paint() const { return original_paint_; }
     TextureTransparency texture_transparency() const { return paint_->transparency; }
     std::string_view texture_path() const { return texture_path_; }
     std::span<const VehicleTextureMark> marks() const { return marks_; }

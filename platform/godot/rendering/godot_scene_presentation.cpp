@@ -279,7 +279,8 @@ std::string GodotScenePresentation::filtered_surface_code(const std::string& sou
     const std::string filter = !anisotropic
         ? (classic_active() ? "filter_linear_mipmap" : "filter_linear") : "filter_linear_mipmap_anisotropic";
     // Keep the original chrome lookup linear; filtering applies to world paint/base textures.
-    for (const auto* sampler : {"diffuse_map : source_color, ", "chrome_base_map : "}) {
+    for (const auto* sampler : {"diffuse_map : source_color, ", "chrome_base_map : ",
+                               "vehicle_undamaged_paint : source_color, "}) {
         const std::string needle = std::string(sampler) + "filter_linear";
         const auto offset = code.find(needle);
         if (offset != std::string::npos)
@@ -304,29 +305,87 @@ godot::Ref<godot::Shader> GodotScenePresentation::compiled_surface_shader(const 
 
 void GodotScenePresentation::bind_vehicle_finish(const godot::Ref<godot::ShaderMaterial>& surface,
                                          const MaterialSettings& settings) {
+    const bool overcast = enhanced_track_ == "city assault" && !settings.garage_material;
+    surface->set_shader_parameter("vehicle_directional_specular", overcast ? 0.f : 1.f);
+    surface->set_shader_parameter("vehicle_damage_enabled", settings.undamaged_paint.value != 0);
+    if (settings.undamaged_paint.value)
+        surface->set_shader_parameter("vehicle_undamaged_paint",
+                                      world_texture(settings.undamaged_paint));
     const auto tile = vehicle_finish_tile(godot::String::utf8(settings.texture_name.c_str()).to_lower());
     if (tile >= 0) {
         if (vehicle_finishes_.is_null())
             vehicle_finishes_ = godot::ResourceLoader::get_singleton()->load("res://vehicle_finishes.png");
         surface->set_shader_parameter("vehicle_finishes", vehicle_finishes_);
         surface->set_shader_parameter("finish_tile", godot::Vector2(tile % 4, tile / 4));
+        // Conservative bumper strips in the unchanged stock UV layouts. Modern
+        // painted/plastic bumpers intentionally have no exposed-metal coverage.
+        // Existing glass, lamp and matte-trim masks take precedence over these regions.
+        using Bounds = std::array<float, 4>;
+        static constexpr std::array<std::array<Bounds, 2>, 12> kBumperMetal{{
+            {{{7, 233, 119, 238}, {155, 251, 248, 255}}}, // BMW
+            {{{7, 237, 129, 244}, {137, 237, 250, 244}}}, // Camaro
+            {}, // Corvette: painted bumpers
+            {}, // Ford GT: painted bumpers
+            {}, // Hummer: coated utility trim
+            {}, // Jeep: coated utility trim
+            {{{6, 241, 112, 247}, {123, 248, 249, 253}}}, // Maser
+            {}, // Mitsubishi: painted bumpers
+            {{{13, 231, 114, 236}, {140, 245, 247, 251}}}, // Mustang
+            {}, // Porsche: painted bumpers
+            {}, // Raptor: painted bumpers
+            {{{6, 237, 118, 244}, {132, 248, 250, 253}}}, // Trans Am
+        }};
+        const auto vector = [](const Bounds& value) {
+            return godot::Vector4(value[0], value[1], value[2], value[3]);
+        };
+        surface->set_shader_parameter("finish_metal_a", vector(kBumperMetal[tile][0]));
+        surface->set_shader_parameter("finish_metal_b", vector(kBumperMetal[tile][1]));
     }
 }
 void GodotScenePresentation::configure_vehicle_reflection(const godot::Ref<godot::ShaderMaterial>& surface,
                                                   const MaterialSettings& settings, bool enhanced) {
     if (!settings.texture_name.starts_with("Cars/")) return;
-    if (!enhanced || !settings.depth_test || settings.billboard_y || settings.alpha_mode == AlphaMode::additive ||
-        godot::RenderingServer::get_singleton()->get_current_rendering_method() != "forward_plus") {
+    if (!enhanced || !settings.depth_test || settings.billboard_y || settings.alpha_mode == AlphaMode::additive) {
         if (surface->get_next_pass().is_valid()) surface->set_next_pass({});
         return;
     }
     const auto path = godot::String::utf8(settings.texture_name.c_str()).to_lower();
     const auto name = path.get_file();
     const int tile = vehicle_finish_tile(path);
-    const bool glass = name.contains("glass") || name.contains("windshield");
+    const bool glass = path.begins_with("cars/") &&
+                       (name.contains("glass") || name.contains("windshield"));
     const bool lens = name == "brak.bmp" || name == "xxbrak.bmp";
-    if (tile < 0 && !glass && !lens) return;
+    const bool wheel = path.contains("/tires/") &&
+                       (name == "xwheels01.bmp" || name == "wheelsgar.bmp");
+    if (tile < 0 && !glass && !lens && !wheel) return;
     if (surface->get_next_pass().is_valid()) return;
+    godot::Ref<godot::ShaderMaterial> tail = surface;
+    const auto vertex = surface->get_shader_parameter("original_vertex_override");
+    if (tile >= 0 || glass) {
+        if (vehicle_glass_shader_.is_null()) {
+            vehicle_glass_shader_.instantiate();
+            vehicle_glass_shader_->set_code(godot::String(shaders::vehicle_glass.data()));
+        }
+        godot::Ref<godot::ShaderMaterial> glazing;
+        glazing.instantiate();
+        glazing->set_shader(vehicle_glass_shader_);
+        glazing->set_shader_parameter("diffuse_map", surface->get_shader_parameter("diffuse_map"));
+        glazing->set_shader_parameter("whole_glass", glass);
+        glazing->set_shader_parameter("vehicle_track_glass",
+            !settings.garage_material && !enhanced_track_.empty());
+        glazing->set_shader_parameter("coverage_scale", settings.color[3]);
+        glazing->set_shader_parameter("alpha_cutoff", settings.opaque_alpha_only ? .99998f : 0.f);
+        if (vertex.get_type() == godot::Variant::VECTOR4)
+            glazing->set_shader_parameter("vertex_alpha_override",
+                                          static_cast<godot::Vector4>(vertex).w);
+        bind_vehicle_finish(glazing, settings);
+        if (classic_active()) configure_cloud_shadow(glazing);
+        if (station_skylight_) station_skylight_->call("register_material", glazing);
+        surface->set_next_pass(glazing);
+        tail = glazing;
+    }
+    if (godot::RenderingServer::get_singleton()->get_current_rendering_method() != "forward_plus")
+        return;
     if (vehicle_reflection_shader_.is_null()) {
         vehicle_reflection_shader_.instantiate();
         vehicle_reflection_shader_->set_code(godot::String(shaders::vehicle_reflection.data()));
@@ -338,14 +397,15 @@ void GodotScenePresentation::configure_vehicle_reflection(const godot::Ref<godot
     reflection->set_shader_parameter("coverage_scale",settings.color[3]);
     reflection->set_shader_parameter("alpha_cutoff",settings.opaque_alpha_only ? .99998f : 0.f);
     reflection->set_shader_parameter("glass_lens",godot::Vector2(glass ? 1 : 0,lens ? 1 : 0));
+    reflection->set_shader_parameter("wheel_atlas", wheel);
+    reflection->set_shader_parameter("reflection_energy",
+        enhanced_track_ == "city assault" && !settings.garage_material ? .55f : 1.f);
     if (tile >= 0) {
-        reflection->set_shader_parameter("vehicle_finishes",vehicle_finishes_);
-        reflection->set_shader_parameter("finish_tile",godot::Vector2(tile % 4,tile / 4));
+        bind_vehicle_finish(reflection, settings);
     }
-    const auto vertex = surface->get_shader_parameter("original_vertex_override");
     if (vertex.get_type() == godot::Variant::VECTOR4)
         reflection->set_shader_parameter("vertex_alpha_override", static_cast<godot::Vector4>(vertex).w);
-    surface->set_next_pass(reflection);
+    tail->set_next_pass(reflection);
 }
 
 void GodotScenePresentation::refresh_surface_shaders() {
@@ -688,6 +748,9 @@ InstanceHandle GodotScenePresentation::create_instance(MeshHandle mesh, godot::N
         }
         if (settings.garage_material && settings.texture_name.starts_with("Cars/"))
             node->set_layer_mask_value(2, true);
+        if (settings.garage_material && settings.texture_name.starts_with("Cars/") && parent &&
+            godot::String(parent->get_name()).to_lower().contains("headlite"))
+            node->add_to_group("garage_headlamp_sources");
     }
     if (parent && !enhanced_track_.empty()) {
         const auto name = godot::String(parent->get_name()).to_lower();
@@ -816,7 +879,8 @@ Result GodotScenePresentation::set_instance_vertex_color(InstanceHandle instance
     if (result != Result::ok)
         return result;
     const auto& surface = instance_color_materials_.at(instance.value).material;
-    if (const godot::Ref<godot::ShaderMaterial> overlay = surface->get_next_pass(); overlay.is_valid())
+    for (godot::Ref<godot::ShaderMaterial> overlay = surface->get_next_pass(); overlay.is_valid();
+         overlay = overlay->get_next_pass())
         overlay->set_shader_parameter("vertex_alpha_override", ((color >> 24) & 255) / 255.f);
     surface->set_shader_parameter("original_vertex_override",
         godot::Vector4(((color >> 16) & 255) / 255.f, ((color >> 8) & 255) / 255.f,
@@ -1363,7 +1427,8 @@ std::string GodotScenePresentation::surface_shader(const MaterialSettings& setti
     const auto name = path.get_file();
     const bool world = settings.texture_name.starts_with("Tracks/") &&
                        settings.texture_name.find("/World/") != std::string::npos;
-    const bool glass = name.contains("glass") || name.contains("windshield");
+    const bool glass = path.begins_with("cars/") &&
+                       (name.contains("glass") || name.contains("windshield"));
     const bool body_atlas = vehicle_finish_tile(path) >= 0;
     const bool wheel = path.begins_with("cars/") && path.contains("/tires/");
     const bool wheel_atlas = wheel && (name == "xwheels01.bmp" || name == "wheelsgar.bmp");

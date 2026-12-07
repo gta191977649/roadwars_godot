@@ -238,6 +238,22 @@ sheets, with two or four projected headlights respectively. These lights use the
 of the indexed islands in each original headlamp mesh. Their projection and radial
 coronas have independent switches. Track flare meshes render their original materials. Static track illumination follows the lamps painted into the installed artwork.
 
+Enhanced Forward+ vehicle headlights use a white-hot centre, a soft coloured halo
+and a restrained horizontal streak. Race lamps have a cool white surround; the
+workshop uses warm white. Native spotlights still project onto surfaces using the
+original lamp-island anchors, visibility and distance-ranked light budget.
+No independent cone or fog volume is added for headlights. Native spotlights keep
+their surface shadows and may scatter through existing scene mist according to
+the existing atmospheric settings. Clear scenes remain clear.
+
+The garage stand now owns a matching presentation rig. It discovers headlamp anchors
+in that presentation subtree, follows vehicle rotation/replacement and restores the
+original source materials when released. Store displays and Original mode keep
+their previous behavior. Screen-depth effects are excluded from room reflection
+probe captures. Compatibility retains original lamp sprites and native projection,
+without the new corona. `headlight_test.gd` checks facing, depth blocking, absence
+of added beam geometry, real garage/race images and resource release.
+
 Each native corona and solar ShaderMaterial samples the scene depth directly.
 There is no separate visibility-history compute pass or texture. Half-resolution clouds integrate a three-dimensional density field through a finite layer.
 Balanced takes six samples and Cinematic takes twelve. An authored horizon in each
@@ -518,17 +534,81 @@ The shared scans use OpenGL normals from Poly Haven. Brown Mud Dry by Rob Tuytel
 The twelve chassis layouts use an independent linear coverage atlas, `vehicle_finishes.png`.
 Each 256-pixel tile follows the top-down body artwork. Red selects glass, green lamp lenses,
 blue grilles and trim, and black enamel. All six liveries and mutable damage skins for a
-chassis use the same tile. Lamp activation and transparency still come from the original
-vehicle presentation. Rim faces, sidewalls and the two tread strips are shaded separately
+chassis use the same tile. Lamp activation still comes from the original vehicle
+presentation. Host-authored, antialiased UV rectangles add exposed bumper metal on
+the BMW, Camaro, Maser, Mustang and Trans Am; existing glass/lens/matte coverage wins
+at intersections. Painted and coated utility bumpers retain their authored finish.
+No source geometry, normals, UVs or liveries are edited.
+
+Enhanced enamel uses a pigmented base (roughness .30) and a separate dielectric
+clearcoat (.72 strength, .18 roughness). Deep black glazing is an opaque next
+pass over the same mesh, writing scene depth and admitting no background. The
+opaque body pass excludes only the window mask, preserving opaque paint depth and
+shadow behavior. Window pigment is nearly black; surrounding-scene reflections
+describe the pane instead of direct background transmission. No interior geometry
+is added. Standalone window textures use the same treatment. Original mode retains
+the original opaque window artwork.
+
+Rim faces, sidewalls and the two tread strips are shaded separately
 on the stock wheel atlas. The tread slope follows the spinning UVs and fades at subpixel
-scale. Slicks use their original smooth contact surface.
+scale. Slicks use their original smooth contact surface. Rim centres have a softer
+metal finish (.32 roughness), with a polished outer lip (.18 roughness); metalness
+is .94. Bare bumpers use .96 metalness and .19 roughness. The custom race light
+function applies conductor Fresnel and suppresses diffuse on all vehicle metal,
+and uses the actual clearcoat roughness instead of a hard-coded broad highlight.
+Mutable damage skins also bind the undamaged version of the same livery. The shader
+compares raw paint samples before vertex lighting/tint, using matched texture filters,
+so unchanged white stripes and numbers remain enamel. Changed bare-metal pixels use
+.82 metalness, .46 roughness and no clearcoat; dark scorched pixels use a rough,
+non-metallic finish. Glass, lamp covers and matte trim retain their existing masks.
+Forward+ damage reflections use a broader trace than polished trim. Repair, repaint,
+replay and garage transfer follow the existing current-paint updates automatically.
+`damage_material_test.gd` checks the production finish outputs, stripe exclusion,
+restoration after paint updates, and matching surface/reflection livery references.
+The metal rim lip also has a restrained .14 clearcoat accent and a shallow shading
+bevel. A small highlight appears where the view and real lighting line up, while
+the rim centre and tire keep their previous finish. The accent fades with projected
+texel footprint to avoid distant shimmer, and follows the track's directional-light
+policy, including City Assault. `wheel_shine_test.gd` compares five view angles with
+the accent enabled/disabled and checks that rubber pixels remain unchanged.
 
 Enhanced Forward+ traces visible scene colour against the depth buffer for race and
 garage vehicles. Windows have the clearest reflection, lamp covers receive a softer
-accent, and enamel reflects a blurred trace at grazing angles. The glass, lens and
-enamel blend weights peak at 17.5%, 4.3% and 2%. Rubber, grilles and matte trim
+accent, and enamel reflects a blurred trace at grazing angles. Glass, lens, enamel
+and exposed metal share coverage helpers with the surface shaders; their trace
+weights are .42, .065, .12 and .38 before viewing-angle, coverage and confidence
+attenuation. Only the metal portion of the wheel receives a reflection pass.
+Rubber, grilles and matte trim
 receive zero screen reflection. Screen edges and distant cars fade to the original
-surface shading.
+surface shading. Compatibility rendering retains opaque black glass and base
+finish response without screen-space tracing. These are modern presentation choices,
+not new reverse-engineering claims. Validate with
+`python scripts/smoke_vehicle_finish.py --roster` and its `--driver opengl3` variant.
+The 2026-12-07 run passed the complete twelve-chassis roster, six live Garage
+repaints, City Assault/Jackknife pipeline switches and Original restoration on
+Vulkan and OpenGL. Vulkan probes additionally verified finish-specific reflections
+and non-reflective rubber/trim. The glazing regression now requires red/blue backgrounds
+behind the actual glass shader to produce the same dark pane, while removing the
+pane must expose the bright background. This supersedes the earlier partial-transmission treatment.
+
+City Assault has no visible sun. Its Enhanced race vehicles suppress directional
+specular highlights on paint, metal and glazing, while retaining diffuse skylight,
+environment response and local-light highlights. Their screen-space reflection
+energy is 55% of the normal vehicle setting. This weather adjustment is limited to
+City Assault races; garage and other-track vehicle materials keep their usual response.
+
+Enhanced vehicle glass receives native shadows and shares the body's baked roof-cover,
+cloud and station-skylight inputs. Covered fragments suppress directional highlights
+and outdoor sky reflection; local lamps and authored station openings retain their
+lighting. The paint clearcoat also masks its separate sky-IBL lobe below roofs, while
+preserving its local-light lobe. This closes the bright rear-window/roof leak in tunnels.
+`vehicle_shelter_test.gd` checks live bindings on Coliseum, Jackknife and Underground,
+then isolates sun, sky, roof, aperture and local-light response with production shaders.
+
+Vehicle front coronas use twice the previous intensity, a 25% larger source radius,
+and a slightly broader white core/halo. Train lights retain their previous settings.
+No independent beam geometry is added. The controlled headlight probe grows from
+24 to 52 lit pixels while retaining foreground depth occlusion and rear-view attenuation.
 
 ## Original frontend presentation (2026-10-24)
 

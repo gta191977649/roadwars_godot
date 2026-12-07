@@ -15,6 +15,21 @@ var mist_material := ShaderMaterial.new()
 var options := {}
 var active := false
 var forward_plus := RenderingServer.get_current_rendering_method() == "forward_plus"
+var garage := false
+
+func configure_garage():
+    garage=true
+    configure({"active":true,"Enhanced coronas":true,"Headlight projection":true,
+        "Particle lighting":false,"corona_energy":.9,"corona_angle":.002,
+        "corona_range":70.0,"fog_density":0.0,"fire_energy":0.0,"fire_budget":0,
+        "mist_density":0.0,"beam_density":0.0,"budget":4,"headlight_energy":1.3},null,null)
+
+func _exit_tree():
+    for mesh in emitters.keys():
+        if is_instance_valid(mesh): remove_emitter(mesh)
+
+func _retire_emitter(mesh: MeshInstance3D):
+    if emitters.has(mesh): remove_emitter(mesh)
 
 func initialize(view: Camera3D):
     camera = view
@@ -67,6 +82,8 @@ func set_mist_cover(texture, bounds: Vector4):
 func add_emitter(mesh: MeshInstance3D):
     if emitters.has(mesh): return
     emitters[mesh] = {"original_material":mesh.material_override, "sprites":[]}
+    if not mesh.tree_exiting.is_connected(_retire_emitter.bind(mesh)):
+        mesh.tree_exiting.connect(_retire_emitter.bind(mesh),CONNECT_ONE_SHOT)
     if active: _build_sprites(mesh)
 
 func _build_sprites(mesh: MeshInstance3D):
@@ -100,12 +117,15 @@ func _build_sprites(mesh: MeshInstance3D):
         var sprite := MeshInstance3D.new()
         sprite.name = "HeadlampCorona"
         sprite.mesh = billboard
+        sprite.layers=4
         sprite.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
         sprite.position = box.get_center()
         sprite.extra_cull_margin = 3
         mesh.add_child(sprite)
         var radius := clampf(maxf(box.size.x,box.size.y)*.65,.09,.36)
-        sprite.set_instance_shader_parameter("world_radius",radius)
+        var vehicle_lamp := not mesh.is_in_group("underground_train_headlamps")
+        sprite.set_instance_shader_parameter("world_radius",radius*(1.25 if vehicle_lamp else 1.0))
+        sprite.set_instance_shader_parameter("headlight_brightness",2.0 if vehicle_lamp else 1.0)
         sprite.set_meta("headlight_energy_scale",mesh.get_meta("headlight_energy_scale",1.0))
         sprite.hide()
         entry.sprites.append({"node":sprite})
@@ -156,6 +176,7 @@ func configure(settings: Dictionary, light: DirectionalLight3D, shaft: MeshInsta
     material.set_shader_parameter("intensity",settings.corona_energy)
     material.set_shader_parameter("angular_radius",settings.corona_angle)
     material.set_shader_parameter("max_distance",settings.corona_range)
+    material.set_shader_parameter("light_colour",Vector3(1.0,.94,.85) if garage else Vector3(.88,.94,1.0))
     for mesh in emitters:
         _build_sprites(mesh)
         _replace_source(mesh,settings["Enhanced coronas"])
@@ -201,6 +222,10 @@ func configure(settings: Dictionary, light: DirectionalLight3D, shaft: MeshInsta
 
 func _process(delta: float):
     if not active: return
+    if garage:
+        var room := get_parent().get_parent()
+        for mesh in get_tree().get_nodes_in_group("garage_headlamp_sources"):
+            if room.is_ancestor_of(mesh): add_emitter(mesh)
     var eye := camera.global_position
     if mist and mist.visible:
         mist.global_position = Vector3(eye.x,options.mist_height,eye.z)
@@ -228,6 +253,7 @@ func _process(delta: float):
             spot.translate_object_local(Vector3(0,0,-0.12))
             spot.rotate_object_local(Vector3.RIGHT,-0.095)
             spot.light_color = Color(1,.93,.84)
+            if not garage: spot.light_color=Color(.91,.95,1.0)
             spot.light_energy = options.headlight_energy*sprite.get_meta("headlight_energy_scale",1.0)*(1.0-smoothstep(30,50,sqrt(candidates[i][0])))
 
 func set_fire(lights: PackedVector4Array, ranges: PackedFloat32Array, colours := PackedColorArray()):

@@ -45,6 +45,7 @@ struct MaterialSettings {
     bool unshaded{}, depth_write{true}, depth_test{true}, fog{true}, opaque_alpha_only{};
     bool billboard_y{};
     TextureHandle chrome_map;
+    TextureHandle undamaged_paint;
     std::string texture_name;
     bool vehicle_paint{}, garage_material{};
 };

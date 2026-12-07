@@ -86,6 +86,7 @@ class GodotFrontendScene final : public FrontendScene {
     bool chrome_enabled_{};
     TextureHandle chrome_texture_;
     TextureHandle damage_texture_;
+    TextureHandle undamaged_paint_texture_;
     std::string damage_texture_path_;
     TextureTransparency damage_transparency_{};
     double elapsed_{}, debt_{};

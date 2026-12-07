@@ -193,6 +193,7 @@ class RacePresentation {
     std::vector<CombatMeshVisual> trap_visuals_;
     struct DamagePaintTexture {
         TextureHandle handle;
+        TextureHandle undamaged;
         TextureTransparency transparency{};
         std::optional<std::uint64_t> revision;
     };

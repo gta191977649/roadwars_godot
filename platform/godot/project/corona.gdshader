@@ -5,7 +5,9 @@ uniform float fog_density;
 uniform float intensity = 1.0;
 uniform float angular_radius = 0.002;
 uniform float max_distance = 150.0;
+uniform vec3 light_colour : source_color = vec3(.88,.94,1.0);
 instance uniform float world_radius = 0.5;
+instance uniform float headlight_brightness = 1.0;
 varying flat float visibility;
 varying flat vec2 source_uv;
 varying flat float source_depth;
@@ -21,7 +23,9 @@ void vertex() {
     visibility = smoothstep(0.04,0.86,direction)
                  * exp(-fog_density*distance_to_eye)
                  * (1.0-smoothstep(max_distance*.65,max_distance,distance_to_eye));
-    float radius = min(world_radius + distance_to_eye*angular_radius, distance_to_eye*.035);
+    float boost = clamp(headlight_brightness-1.0,0.0,1.0);
+    float radius = min(world_radius + distance_to_eye*angular_radius,
+                       distance_to_eye*mix(.035,.044,boost));
     vec3 offset = mat3(INV_VIEW_MATRIX) * vec3(VERTEX.xy*radius*2.0,0.0);
     POSITION = PROJECTION_MATRIX * VIEW_MATRIX * vec4(centre + offset,1.0);
 }
@@ -36,9 +40,11 @@ void fragment() {
     }
     float visible = seen * visibility;
     if (radius >= 1.0 || visible < .001) discard;
-    float core = exp(-radius*radius*45.0);
-    float halo = exp(-radius*radius*9.0)*(1.0-smoothstep(.65,1.0,radius));
-    vec3 tint=vec3(1.0,.86,.69);
-    ALBEDO=tint*intensity;
-    ALPHA=visible*(.85*core+.17*halo);
+    vec2 p = UV*2.0-1.0;
+    float boost = clamp(headlight_brightness-1.0,0.0,1.0);
+    float core = exp(-radius*radius*mix(65.0,48.0,boost));
+    float halo = exp(-radius*radius*mix(10.0,8.0,boost))*(1.0-smoothstep(.65,1.0,radius));
+    float streak = exp(-abs(p.y)*55.0-abs(p.x)*5.0)*(1.0-smoothstep(.7,1.0,radius));
+    ALBEDO=mix(light_colour,vec3(1.0),core)*intensity*2.6*headlight_brightness;
+    ALPHA=visible*(.95*core+mix(.22,.30,boost)*halo+mix(.035,.055,boost)*streak);
 }

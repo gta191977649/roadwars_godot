@@ -269,6 +269,7 @@ void GodotFrontendScene::stop() {
     if (lighting_owner_.value) state_.room_visibility(lighting_owner_, false);
     lighting_owner_ = {};
     damage_texture_ = {};
+    undamaged_paint_texture_ = {};
     damage_texture_path_.clear();
     chrome_texture_ = {};
     chrome_enabled_ = false;
@@ -391,6 +392,8 @@ MaterialHandle GodotFrontendScene::material(const MeshPart& part, const std::str
     settings.garage_material = !victory_ && !vehicle_preview_;
     settings.texture_name = base + "/" + part.texture;
     settings.vehicle_paint = mutable_paint || (base.starts_with("Cars/") && base.find("/Paint/") != std::string::npos);
+    if (mutable_paint)
+        settings.undamaged_paint = undamaged_paint_texture_;
     settings.color =
         part.texture.empty() ? part.color : std::array<float, 4>{1, 1, 1, part.color[3]};
     settings.unshaded = (flags & 4) != 0;
@@ -496,6 +499,18 @@ void GodotFrontendScene::upload_vehicle(std::string_view name, Vec3 anchor, int 
                 self(self, child);
         };
         apply_body(apply_body, body);
+        const auto& undamaged = damage.undamaged_paint();
+        if (undamaged_paint_texture_.value) {
+            if (state_.revise_texture(undamaged_paint_texture_, undamaged.width, undamaged.height,
+                                     undamaged.rgba) != Result::ok)
+                throw std::runtime_error("Garage undamaged paint reference update failed");
+        } else {
+            undamaged_paint_texture_ =
+                state_.define_texture(undamaged.width, undamaged.height, undamaged.rgba);
+            if (!undamaged_paint_texture_.value)
+                throw std::runtime_error("Garage undamaged paint reference upload failed");
+            textures_.push_back(undamaged_paint_texture_);
+        }
         const auto& paint = damage.paint();
         if (damage_texture_.value) {
             if (state_.revise_texture(damage_texture_, paint.width, paint.height, paint.rgba) !=

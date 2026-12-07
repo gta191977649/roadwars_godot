@@ -80,6 +80,8 @@ void GodotScenePresentation::consume_scene() {
         auto settings = data.settings;
         if (settings.chrome_map.value)
             settings.chrome_map = {state_textures_.at(settings.chrome_map.value).native};
+        if (settings.undamaged_paint.value)
+            settings.undamaged_paint = {state_textures_.at(settings.undamaged_paint.value).native};
         const auto native = create_material(texture, settings);
         require(native.value != 0);
         state_materials_[id] = {native.value, 1, 0};

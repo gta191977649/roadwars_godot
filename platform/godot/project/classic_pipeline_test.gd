@@ -51,6 +51,8 @@ func run() -> void:
     var car: Vector3 = host.get_vehicle_position()
     var models := {}
     for node in world.find_children("*", "MeshInstance3D", true, false):
+        # The existing tunnel-water adapter swaps its subdivided display mesh by pipeline.
+        if node.has_method("configure_water_surface"): continue
         if node.mesh and node.mesh.get_surface_count():
             models[node] = node.mesh.get_rid()
     var original: Image = await read_frame()
@@ -65,11 +67,21 @@ func run() -> void:
     for model in models:
         var mat = model.get_active_material(0)
         if not mat is ShaderMaterial: continue
-        if "uniform sampler2D vehicle_finishes" in mat.shader.code:
+        if "varying float finish_f0" in mat.shader.code:
+            var expected := 0.0 if state.track == "city assault" else 1.0
+            if not check(is_equal_approx(float(mat.get_shader_parameter("vehicle_directional_specular")),expected),
+                    "Vehicle directional specular does not match track weather"): return
+        if "vec4 masks = vehicle_body_finish(UV);" in mat.shader.code:
             var atlas = mat.get_shader_parameter("vehicle_finishes")
             if not check(atlas is Texture2D and atlas.get_width() == 1024, "Live switch lost body finish masks"):
                 return
             finish_tiles[mat.get_shader_parameter("finish_tile")] = true
+            var glazing := mat.next_pass as ShaderMaterial
+            if not check(glazing != null and is_equal_approx(float(glazing.get_shader_parameter("vehicle_directional_specular")),
+                    0.0 if state.track == "city assault" else 1.0), "Glass directional highlight policy mismatch"): return
+            var reflected := glazing.next_pass as ShaderMaterial
+            if reflected and not check(is_equal_approx(float(reflected.get_shader_parameter("reflection_energy")),
+                    .55 if state.track == "city assault" else 1.0), "Vehicle scene reflection energy mismatch"): return
         if "vec3 tread_slope" in mat.shader.code: found_wheel = true
     if not check(not finish_tiles.is_empty() and found_wheel, "Missing vehicle body or wheel finish"):
         return
@@ -127,5 +139,7 @@ func run() -> void:
             return
     root.remove_child(host)
     host.free()
+    var drained_at := Time.get_ticks_msec()+200
+    while Time.get_ticks_msec()<drained_at: await process_frame
     print("ROADWARS_CLASSIC_PIPELINE_OK ",state.track," surfaces ",models.size())
     quit()

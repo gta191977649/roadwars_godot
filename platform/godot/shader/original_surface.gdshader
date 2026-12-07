@@ -94,25 +94,7 @@ varying vec3 tunnel_halo_position;
 
 #ifdef RW_ENHANCED
 #include "cloud_layers.gdshaderinc"
-uniform bool station_skylight_enabled = false;
-uniform sampler2D station_skylight_map : filter_linear, repeat_disable;
-uniform vec4 station_skylight_bounds;
-uniform vec3 station_skylight_sun;
-uniform float station_skylight_top;
-float station_daylight(vec3 p) {
-    if (!station_skylight_enabled || station_skylight_sun.y<=.05) return 0.0;
-    float height=station_skylight_top;
-    vec4 aperture=vec4(0.0);
-    for (int i=0;i<3;i++) {
-        float t=(height-p.y)/station_skylight_sun.y;
-        if (t<-.05 || t>32.0) return 0.0;
-        vec2 uv=(p.xz+station_skylight_sun.xz*t-station_skylight_bounds.xy)/station_skylight_bounds.zw;
-        if (any(lessThan(uv,vec2(0.0))) || any(greaterThanEqual(uv,vec2(1.0)))) return 0.0;
-        aperture=textureLod(station_skylight_map,uv,0.0);
-        height=aperture.g;
-    }
-    return aperture.r*aperture.b;
-}
+#include "station_daylight.gdshaderinc"
 uniform vec3 weather_sun;
 uniform float cloud_shadow_strength;
 #ifdef RW_TUNNEL_DAYLIGHT
@@ -191,14 +173,17 @@ vec3 reorient_detail(vec3 base, vec3 detail) {
     return normalize(t*dot(t,u)/t.z-u);
 }
 #endif
-#ifdef RW_BODY_ATLAS
-// Linear material coverage. Red = glazing, green = lens, blue = grille/trim.
-uniform sampler2D vehicle_finishes : filter_linear_mipmap_anisotropic, repeat_disable;
-uniform vec2 finish_tile;
+#ifdef RW_VEHICLE_FINISH
+#include "vehicle_finish.gdshaderinc"
 #endif
 #ifdef RW_VEHICLE_FINISH
 varying float finish_f0;
 varying float finish_coat;
+varying float finish_coat_roughness;
+varying float finish_metallic;
+#endif
+#ifdef RW_WHEEL_ATLAS
+uniform float wheel_shine_strength : hint_range(0.0, .3) = .14;
 #endif
 #ifdef RW_ROAD
 // Independent pigment and wear masks. All samples are linear scalar values.
@@ -526,20 +511,29 @@ void fragment() {
 #endif
 #endif
 #ifdef RW_PAINT
-    // Broad enamel highlight with a restrained second lobe at grazing angles.
-    ROUGHNESS = .46;
-    SPECULAR = .32;
-    CLEARCOAT = .12;
-    CLEARCOAT_ROUGHNESS = .39;
+    // Pigmented base below a smooth dielectric clearcoat, without changing the livery.
+    ROUGHNESS = .30;
+    SPECULAR = .46;
+    CLEARCOAT = .72;
+    CLEARCOAT_ROUGHNESS = .18;
 #ifdef RW_BODY_ATLAS
-    vec2 art_uv = fract(vec2(UV.x, -UV.y));
-    vec2 tile_uv = (finish_tile + clamp(art_uv,vec2(.5/256.0),vec2(255.5/256.0))) * .25;
-    vec2 continuous_uv = vec2(UV.x, -UV.y) * .25;
-    vec3 masks = textureGrad(vehicle_finishes,tile_uv,dFdx(continuous_uv),dFdy(continuous_uv)).rgb;
-    float enamel = max(0.0,1.0-dot(masks,vec3(1.0)));
-    ROUGHNESS = .46*enamel + dot(masks,vec3(.20,.27,.81));
-    SPECULAR = .32*enamel + dot(masks,vec3(.50,.44,.19));
+    vec4 masks = vehicle_body_finish(UV);
+    // Glazing is drawn by a separate opaque black material on this same mesh.
+    // Opaque paint/trim retain their depth, shadow and sorting behavior.
+    if (masks.r >= .5) discard;
+    float enamel = max(0.0,1.0-dot(masks,vec4(1.0)));
+    ROUGHNESS = .30*enamel + dot(masks,vec4(.13,.24,.81,.19));
+    SPECULAR = .46*enamel + dot(masks,vec4(.50,.44,.19,.50));
+    METALLIC = .96*masks.a;
+    // Keep window pigment dark; reflection, rather than diffuse, describes the pane.
+    ALBEDO *= mix(1.0,.38,masks.r);
     CLEARCOAT *= enamel;
+    vec2 damage_finish = vehicle_damage_finish(UV,texture(diffuse_map,UV).rgb);
+    float wear = damage_finish.x*max(0.0,1.0-dot(masks.rgb,vec3(1.0)));
+    ROUGHNESS = mix(ROUGHNESS,mix(.78,.46,damage_finish.y),wear);
+    METALLIC = mix(METALLIC,.82*damage_finish.y,wear);
+    SPECULAR = mix(SPECULAR,.45,wear);
+    CLEARCOAT *= 1.0-wear;
 #endif
 #endif
 #ifdef RW_TIRE
@@ -552,10 +546,15 @@ void fragment() {
     vec2 hub = mod(wheel_px,vec2(54.0)) - vec2(27.0);
     float face = (1.0-step(216.0,wheel_px.x))*(1.0-step(162.0,wheel_px.y));
     float radius = length(hub);
-    float rim = (1.0-smoothstep(15.5,18.0,radius))*face;
-    ROUGHNESS = mix(.84,.39,rim);
-    SPECULAR = mix(.19,.41,rim);
-    METALLIC = .55*rim;
+    float rim = vehicle_wheel_rim(UV);
+    float lip = smoothstep(11.5,14.0,radius);
+    // A shallow polished bevel catches a small highlight only near the reflection angle.
+    float rim_detail = 1.0-smoothstep(.8,3.0,length(fwidth(UV)*256.0));
+    CLEARCOAT = wheel_shine_strength*rim*lip*rim_detail;
+    CLEARCOAT_ROUGHNESS = .14;
+    ROUGHNESS = mix(.84,mix(.32,.18,lip),rim);
+    SPECULAR = mix(.19,.50,rim);
+    METALLIC = .94*rim;
     // An analytic rubber tread slope in the wheel's UV frame. Fade the relief
     // before it becomes subpixel. Wheel UVs remain attached to the spinning mesh.
     float tread = smoothstep(179.0,182.0,wheel_px.y);
@@ -576,15 +575,16 @@ void fragment() {
     // Round the shoulder between bead and contact surface. UV directions mirror with the wheel.
     float shoulder = face*smoothstep(17.0,25.0,radius);
     vec3 radial = (hub.x*toward_u-hub.y*toward_v)/max(radius,1.0);
-    NORMAL = normalize(NORMAL + orientation*(tread_slope+.32*shoulder*radial));
+    float rim_bevel = 1.3*wheel_shine_strength*rim*lip*rim_detail;
+    NORMAL = normalize(NORMAL + orientation*(tread_slope+(.32*shoulder+rim_bevel)*radial));
     ROUGHNESS = mix(ROUGHNESS,.91,tread);
     // Keep the very dark authored rubber readable under local illumination.
     ALBEDO += vec3(.012,.013,.014)*(1.0-rim);
 #endif
 #endif
 #ifdef RW_GLASS
-    ROUGHNESS=.20;
-    SPECULAR=.50;
+    // The opaque glazing next pass owns standalone glass surfaces too.
+    discard;
 #endif
 #ifdef RW_LENS
     ROUGHNESS=.27;
@@ -592,9 +592,21 @@ void fragment() {
 #endif
 #ifdef RW_VEHICLE_FINISH
     finish_f0 = .16*SPECULAR*SPECULAR;
+    finish_metallic = METALLIC;
     finish_coat = 0.0;
+    finish_coat_roughness = .18;
 #ifdef RW_PAINT
     finish_coat = CLEARCOAT;
+    finish_coat_roughness = CLEARCOAT_ROUGHNESS;
+#endif
+#ifdef RW_WHEEL_ATLAS
+    finish_coat = CLEARCOAT;
+    finish_coat_roughness = CLEARCOAT_ROUGHNESS;
+#endif
+#ifdef RW_TRACK_LIGHT
+    // Godot samples clearcoat sky IBL separately from the RADIANCE override.
+    // Keep the captured lobe for local lights, but block outdoor IBL below roofs.
+    CLEARCOAT *= 1.0-shelter;
 #endif
 #endif
 #else
@@ -930,6 +942,10 @@ void light() {
     float n_l=max(dot(NORMAL,LIGHT),0.0);
     float visibility=LIGHT_IS_DIRECTIONAL ? (1.0-shelter)*cloud_light : 1.0;
     vec3 incident=LIGHT_COLOR*ATTENUATION*visibility;
+    vec3 specular_incident=incident;
+#ifdef RW_VEHICLE_FINISH
+    if (LIGHT_IS_DIRECTIONAL) specular_incident*=vehicle_directional_specular;
+#endif
     vec3 h=normalize(VIEW+LIGHT);
     float n_h=max(dot(NORMAL,h),0.0), n_v=max(dot(NORMAL,VIEW),.001);
     float a2=max(pow(ROUGHNESS,4.0),.002);
@@ -958,12 +974,13 @@ void light() {
 #ifdef RW_VEHICLE_FINISH
     f0=finish_f0;
 #endif
-#ifdef RW_PAINT
+#ifdef RW_VEHICLE_FINISH
     float coat=finish_coat*mix(.04,1.0,grazing);
-    float coat_a2=pow(.39,4.0);
+    float coat_a2=max(pow(finish_coat_roughness,4.0),.0004);
     float coat_d=n_h*n_h*(coat_a2-1.0)+1.0;
-    SPECULAR_LIGHT+=incident*(n_l*SPECULAR_AMOUNT*coat*coat_a2/(PI*coat_d*coat_d*max(4.0*l_h*l_h,.001)));
+    SPECULAR_LIGHT+=specular_incident*(n_l*SPECULAR_AMOUNT*coat*coat_a2/(PI*coat_d*coat_d*max(4.0*l_h*l_h,.001)));
     incident*=1.0-coat;
+    specular_incident*=1.0-coat;
 #endif
 #ifdef RW_TUNNEL_DAYLIGHT
     if (LIGHT_IS_DIRECTIONAL) {
@@ -1011,7 +1028,12 @@ void light() {
 #endif
     }
 #endif
+#ifdef RW_VEHICLE_FINISH
+    // Custom race lighting must suppress diffuse on conductors just like Godot's BRDF.
+    DIFFUSE_LIGHT+=incident*diffuse*(1.0-finish_metallic);
+#else
     DIFFUSE_LIGHT+=incident*diffuse;
+#endif
 #ifdef RW_LEAF
 #ifndef RW_TREE_SHADER
     DIFFUSE_LIGHT+=incident*(1.0/PI-diffuse)*.24*ALBEDO;
@@ -1033,9 +1055,8 @@ void light() {
 #endif
 #endif
     vec3 base_reflectance=vec3(f0);
-#ifdef RW_WHEEL_ATLAS
-    base_reflectance=mix(base_reflectance,ALBEDO,METALLIC);
-    grazing_reflectance=mix(.40,1.0,METALLIC);
+#ifdef RW_VEHICLE_FINISH
+    base_reflectance=mix(base_reflectance,ALBEDO,finish_metallic);
 #endif
 #ifdef RW_PROFILE
     if (relief_active) {
@@ -1044,6 +1065,6 @@ void light() {
     }
 #endif
     vec3 fresnel=mix(base_reflectance,vec3(grazing_reflectance),grazing);
-    SPECULAR_LIGHT+=incident*(n_l*SPECULAR_AMOUNT*fresnel*vis*a2/(PI*d*d));
+    SPECULAR_LIGHT+=specular_incident*(n_l*SPECULAR_AMOUNT*fresnel*vis*a2/(PI*d*d));
 }
 #endif
