@@ -8,7 +8,7 @@ namespace roadwars {
 godot::String resolve_game_path(const godot::String& root, const godot::String& relative,
                                 bool directory, godot::String& error);
 bool validate_game_directory(const godot::String& root, godot::String& error);
-godot::String detect_game_directory();
+godot::String detect_game_directory(godot::String& error);
 godot::String current_game_directory();
 class GameFiles final : public ResourceReader {
   public:

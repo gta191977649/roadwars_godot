@@ -1,7 +1,8 @@
 """Exercise asset discovery, explicit/debug precedence, retry and no persistence."""
 import argparse
 import subprocess
-import struct
+import os
+import shutil
 import sys
 from local_config import ROOT, load_config, game_directory
 
@@ -17,24 +18,36 @@ def main():
         path = fixture / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(b'fixture')
-    # A minimal original-format archive exercises packed font validation.
-    index = bytearray()
-    archive = bytearray()
-    for name in ['Fonts/16Font1.bmp', 'Fonts/16ScreenTitleFont.bmp']:
-        encoded = bytes((v + 1) & 255 for v in name.encode()) + b'\0'
-        index += struct.pack('<I', len(encoded)) + encoded + struct.pack('<III', len(archive), 0, 7)
-        archive += b'fixture'
-    (fixture / 'data.pkh').write_bytes(index)
-    (fixture / 'data.pak').write_bytes(archive)
+    def link_copy(source, destination):
+        destination.unlink(missing_ok=True)
+        try: os.link(source, destination)
+        except OSError: shutil.copy2(source, destination)
+    version_files = ['RoadWars.exe', 'Data.pkh', 'Data.pak']
+    for name in version_files:
+        link_copy(game / name, fixture / name.lower())
     for name in ['cars', 'tracks', 'sfx']:
         (fixture / name).mkdir(exist_ok=True)
+    # Never write through a hard link to the reference installation.
+    versions = fixture.parent / 'versions'
+    for changed in version_files + ['missing-exe']:
+        target = versions / changed
+        target.mkdir(parents=True, exist_ok=True)
+        for name in version_files:
+            path = target / name
+            if name == changed or (changed == 'missing-exe' and name == 'RoadWars.exe'):
+                path.unlink(missing_ok=True)
+                if changed != 'missing-exe': path.write_bytes(b'unsupported version')
+            else:
+                link_copy(game / name, path)
+        for name in ['Cars', 'Tracks', 'Sfx']:
+            (target / name).mkdir(exist_ok=True)
     project = ROOT / 'platform/godot/project'
     output_dir = ROOT / 'build/startup-captures'
     output_dir.mkdir(exist_ok=True)
     def run(name, cwd, options, headless=True, expected=game, success=True):
         command = [config['godot_executable'], '--audio-driver', 'Dummy', '--path', str(project), '--script', 'res://startup_smoke_test.gd']
         if headless: command.append('--headless')
-        command += ['--', '--no-debug-overlay', '--test-root=' + str(expected), '--test-fixture=' + str(fixture)] + options
+        command += ['--', '--no-debug-overlay', '--test-root=' + str(expected), '--test-fixture=' + str(fixture), '--test-versions=' + str(versions)] + options
         result = subprocess.run(command, cwd=cwd, capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=90)
         output = result.stdout + '\n' + result.stderr
         (output_dir / (name + '.log')).write_text(output, encoding='utf-8')

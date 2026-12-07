@@ -23,6 +23,11 @@ python scripts/build.py --run
 ```
 
 Normal launch opens the frontend and detects or asks for the original installation.
+Startup verifies the supported reference version using SHA-256 fingerprints of
+`RoadWars.exe`, `Data.pkh` and `Data.pak`. A missing or mismatched version stops
+initialization and shows the failing file with its expected and actual hash.
+Choose another installation with Browse or exit; headless startup exits nonzero.
+Loose assets and user settings are outside this version check.
 Windows/Linux default to Vulkan and also offer native OpenGL. macOS uses Metal.
 Direct3D12 and ANGLE are disabled. The official Godot executable is used without
 engine source changes. Restart after saving a rendering API change.

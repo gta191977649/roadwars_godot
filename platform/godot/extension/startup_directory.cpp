@@ -53,12 +53,16 @@ bool GameHost::resolve_startup_directory() {
                 game_directory_ = candidate;
                 return true;
             }
+            show_startup_prompt("Invalid configured game directory:\n" + error);
+            return false;
         }
     }
-    game_directory_ = detect_game_directory();
+    game_directory_ = detect_game_directory(error);
     if (!game_directory_.is_empty())
         return true;
-    show_startup_prompt("Original game assets were not found.\nSelect the original Road Wars game directory.");
+    show_startup_prompt(error.is_empty()
+                            ? godot::String("Original game assets were not found.\nSelect the original Road Wars game directory.")
+                            : error);
     return false;
 }
 void GameHost::show_startup_prompt(godot::String error) {
@@ -73,7 +77,7 @@ void GameHost::show_startup_prompt(godot::String error) {
     }
     if (!startup_prompt_) {
         startup_prompt_ = GodotEntityScene::attach<godot::AcceptDialog>(*this, "StartupPrompt");
-        startup_prompt_->set_title("Road Wars - Game directory");
+        startup_prompt_->set_title("Road Wars - Game directory / version");
         startup_prompt_->get_ok_button()->set_text("Exit");
         startup_prompt_->add_button("Browse...", true, "browse");
         startup_prompt_->connect("custom_action", godot::Callable(this, "browse_game_directory").unbind(1));
@@ -81,7 +85,7 @@ void GameHost::show_startup_prompt(godot::String error) {
         startup_prompt_->connect("canceled", godot::Callable(this, "quit_startup"));
     }
     startup_prompt_->set_text(error);
-    startup_prompt_->popup_centered(godot::Vector2i(640, 240));
+    startup_prompt_->popup_centered(godot::Vector2i(800, 320));
 }
 void GameHost::browse_game_directory() {
     if (!startup_waiting_)

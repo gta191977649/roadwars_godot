@@ -69,6 +69,27 @@ bool validate_game_directory(const godot::String& root, godot::String& error) {
     }
     if (!error.is_empty())
         return false;
+    // Installation identity is host policy, independent of the RE reference executable.
+    struct VersionFile {
+        const char* name;
+        const char* sha256;
+    };
+    constexpr VersionFile version_files[] = {
+        {"RoadWars.exe", "51dbbc274574c26606484a2a2c4f3f6e777bb89f9a9c9e2312c8e9100e53df76"},
+        {"Data.pkh", "872a82e0b165ca0c9b6c9356618fb2ea8ec38deeca7e4e45f201f09d6c97eb9e"},
+        {"Data.pak", "a9707571ee89b6c8a1e094c9be4168761fb6207bc6d989157d23edbc3114205d"}};
+    for (const auto& expected : version_files) {
+        godot::String issue;
+        const auto path = resolve_game_path(root, expected.name, false, issue);
+        const auto actual = path.is_empty() ? godot::String() : godot::FileAccess::get_sha256(path);
+        if (actual != expected.sha256) {
+            error = "Unsupported Road Wars game version.\nFile: " + root.path_join(expected.name) +
+                    "\nExpected SHA-256: " + expected.sha256 + "\nActual SHA-256: " +
+                    (actual.is_empty() ? godot::String("unavailable") : actual) + "\n" + issue +
+                    "\nSelect an installation matching the supported reference version.";
+            return false;
+        }
+    }
     GameFiles files(root);
     ResourceStore resources(files);
     if (resources.open() != Result::ok) {
@@ -96,15 +117,19 @@ godot::String current_game_directory() {
         return {};
     return godot::String::utf8(reinterpret_cast<const char*>(path.data()), path.size());
 }
-godot::String detect_game_directory() {
+godot::String detect_game_directory(godot::String& error) {
+    error = "";
     const godot::String starts[] = {
         current_game_directory(),
         godot::OS::get_singleton()->get_executable_path().get_base_dir()};
     for (auto path : starts) {
         while (!path.is_empty()) {
-            godot::String error;
-            if (validate_game_directory(path, error))
-                return path;
+            godot::String issue;
+            if (!resolve_game_path(path, "Data.pkh", false, issue).is_empty()) {
+                if (validate_game_directory(path, error))
+                    return path;
+                return {};
+            }
             const auto parent = path.get_base_dir();
             if (parent == path)
                 break;
