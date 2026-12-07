@@ -32,17 +32,20 @@ void fragment() {
     if (coverage <= alpha_cutoff) discard;
     float pane = whole_glass ? 1.0 : vehicle_body_finish(UV).r;
     if (pane < .5) discard;
-    // Smoked black glazing blocks the background; the next pass reflects the scene.
+    // Smoked glass blocks the background and softly reflects the existing sky cubemap.
     ALBEDO = mix(pigment.rgb*.10,vec3(.006,.008,.010),.75);
     ROUGHNESS = .13;
     SPECULAR = .50;
     METALLIC = 0.0;
+    float glass_edge = pow(1.0-clamp(dot(NORMAL,VIEW),0.0,1.0),3.0);
+    float sky_rejection = mix(.94,.985,glass_edge);
+    RADIANCE = vec4(vec3(0.0),sky_rejection);
     shelter = 0.0;
     if (vehicle_track_glass) {
         shelter = roof_cover(world_position)*(1.0-station_daylight(world_position));
         // A roof blocks both the direct sun lobe and the outdoor sky fallback.
         IRRADIANCE = vec4(indoor_ambient.rgb,shelter);
-        RADIANCE = vec4(indoor_ambient.rgb*.065,shelter);
+        RADIANCE = vec4(indoor_ambient.rgb*.065,mix(sky_rejection,1.0,shelter));
     }
 }
 

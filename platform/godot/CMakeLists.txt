@@ -54,14 +54,13 @@ if(WIN32)
 endif()
 set(_shader_dir "${PROJECT_SOURCE_DIR}/platform/godot/shader")
 file(READ "${_shader_dir}/billboard_basis.gdshaderinc" RW_BILLBOARD_BASIS)
-file(READ "${_shader_dir}/vehicle_reflection.gdshader" RW_VEHICLE_REFLECTION)
 file(READ "${_shader_dir}/vehicle_glass.gdshader" RW_VEHICLE_GLASS)
 file(READ "${_shader_dir}/open_water.gdshader" RW_OPEN_WATER)
 file(READ "${_shader_dir}/tunnel_sun_shafts.gdshader" RW_TUNNEL_SHAFTS)
 file(READ "${_shader_dir}/original_surface.gdshader" RW_SURFACE_SHADER)
 file(READ "${_shader_dir}/vehicle_finish.gdshaderinc" RW_VEHICLE_FINISH)
 file(READ "${_shader_dir}/station_daylight.gdshaderinc" RW_STATION_DAYLIGHT)
-foreach(_source IN ITEMS RW_SURFACE_SHADER RW_VEHICLE_REFLECTION RW_VEHICLE_GLASS)
+foreach(_source IN ITEMS RW_SURFACE_SHADER RW_VEHICLE_GLASS)
   string(REPLACE "#include \"vehicle_finish.gdshaderinc\"" "${RW_VEHICLE_FINISH}" ${_source} "${${_source}}")
   string(REPLACE "#include \"station_daylight.gdshaderinc\"" "${RW_STATION_DAYLIGHT}" ${_source} "${${_source}}")
 endforeach()
@@ -88,7 +87,7 @@ foreach(_source IN ITEMS RW_SURFACE_SHADER RW_PARTICLE_SHADER RW_VOLUME_PARTICLE
 endforeach()
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
   "${_shader_dir}/sun_glare.gdshader"
-  "${_shader_dir}/open_water.gdshader" "${_shader_dir}/tunnel_sun_shafts.gdshader" "${_shader_dir}/vehicle_reflection.gdshader"
+  "${_shader_dir}/open_water.gdshader" "${_shader_dir}/tunnel_sun_shafts.gdshader"
   "${_shader_dir}/billboard_basis.gdshaderinc" "${_shader_dir}/original_surface.gdshader"
   "${_shader_dir}/volume_particle.gdshader" "${_shader_dir}/original_particle.gdshader" "${_shader_dir}/cloud_layers.gdshaderinc" "${_shader_dir}/track_cover.gdshaderinc")
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/rendering/track_environments.cfg" RW_TRACK_ENVIRONMENTS)

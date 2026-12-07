@@ -83,13 +83,7 @@ func audit() -> Vector2:
                 if not check(reflection.get_shader_parameter("finish_tile") == tile,
                         "Glass coverage disagrees with opaque body"): return Vector2(-1,-1)
                 reflection=reflection.next_pass as ShaderMaterial
-                if RenderingServer.get_current_rendering_method() == "forward_plus":
-                    if not check(reflection != null and reflection.get_shader_parameter("finish_tile") == tile
-                            and reflection.get_shader_parameter("finish_metal_a") == material.get_shader_parameter("finish_metal_a")
-                            and reflection.get_shader_parameter("finish_metal_b") == material.get_shader_parameter("finish_metal_b"),
-                            "Surface and reflection disagree about finish coverage"):
-                        return Vector2(-1,-1)
-                elif not check(reflection == null, "Unsupported reflection pass on compatibility backend"):
+                if not check(reflection == null, "Vehicle still has a screen-reflection pass"):
                     return Vector2(-1,-1)
             if "vec3 tread_slope" in code: wheels += 1
     if not check(tiles.size() == 1 and wheels > 0, "Missing body or wheel finish: tiles=%s wheels=%d" % [tiles,wheels]):

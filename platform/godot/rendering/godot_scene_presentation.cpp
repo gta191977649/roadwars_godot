@@ -354,12 +354,8 @@ void GodotScenePresentation::configure_vehicle_reflection(const godot::Ref<godot
     const int tile = vehicle_finish_tile(path);
     const bool glass = path.begins_with("cars/") &&
                        (name.contains("glass") || name.contains("windshield"));
-    const bool lens = name == "brak.bmp" || name == "xxbrak.bmp";
-    const bool wheel = path.contains("/tires/") &&
-                       (name == "xwheels01.bmp" || name == "wheelsgar.bmp");
-    if (tile < 0 && !glass && !lens && !wheel) return;
+    if (tile < 0 && !glass) return;
     if (surface->get_next_pass().is_valid()) return;
-    godot::Ref<godot::ShaderMaterial> tail = surface;
     const auto vertex = surface->get_shader_parameter("original_vertex_override");
     if (tile >= 0 || glass) {
         if (vehicle_glass_shader_.is_null()) {
@@ -382,30 +378,7 @@ void GodotScenePresentation::configure_vehicle_reflection(const godot::Ref<godot
         if (classic_active()) configure_cloud_shadow(glazing);
         if (station_skylight_) station_skylight_->call("register_material", glazing);
         surface->set_next_pass(glazing);
-        tail = glazing;
     }
-    if (godot::RenderingServer::get_singleton()->get_current_rendering_method() != "forward_plus")
-        return;
-    if (vehicle_reflection_shader_.is_null()) {
-        vehicle_reflection_shader_.instantiate();
-        vehicle_reflection_shader_->set_code(godot::String(shaders::vehicle_reflection.data()));
-    }
-    godot::Ref<godot::ShaderMaterial> reflection;
-    reflection.instantiate();
-    reflection->set_shader(vehicle_reflection_shader_);
-    reflection->set_shader_parameter("diffuse_map",surface->get_shader_parameter("diffuse_map"));
-    reflection->set_shader_parameter("coverage_scale",settings.color[3]);
-    reflection->set_shader_parameter("alpha_cutoff",settings.opaque_alpha_only ? .99998f : 0.f);
-    reflection->set_shader_parameter("glass_lens",godot::Vector2(glass ? 1 : 0,lens ? 1 : 0));
-    reflection->set_shader_parameter("wheel_atlas", wheel);
-    reflection->set_shader_parameter("reflection_energy",
-        enhanced_track_ == "city assault" && !settings.garage_material ? .55f : 1.f);
-    if (tile >= 0) {
-        bind_vehicle_finish(reflection, settings);
-    }
-    if (vertex.get_type() == godot::Variant::VECTOR4)
-        reflection->set_shader_parameter("vertex_alpha_override", static_cast<godot::Vector4>(vertex).w);
-    tail->set_next_pass(reflection);
 }
 
 void GodotScenePresentation::refresh_surface_shaders() {

@@ -108,6 +108,20 @@ func probe(source: ShaderMaterial, glass: bool) -> bool:
     var sky_open := await centre(viewport)
     material.set_shader_parameter("has_cover",true)
     var sky_blocked := await centre(viewport)
+    var paint_edge_ok := true
+    if not glass:
+        # Blue enamel must keep its colour under a white sky at a grazing angle.
+        material.set_shader_parameter("has_cover",false)
+        plane.rotation.y=deg_to_rad(75.0)
+        env.ambient_light_color=Color.WHITE
+        env.ambient_light_energy=.5
+        var edge := await centre(viewport)
+        print("VEHICLE_PAINT_EDGE colour=",edge)
+        paint_edge_ok=edge.b>edge.r*1.4 and edge.b>edge.g*1.15
+        plane.rotation.y=0.0
+        env.ambient_light_color=Color.BLACK
+        env.ambient_light_energy=1.0
+        material.set_shader_parameter("has_cover",true)
     env.reflected_light_source=Environment.REFLECTION_SOURCE_DISABLED
     env.background_mode=Environment.BG_COLOR
     var lamp := OmniLight3D.new()
@@ -123,11 +137,11 @@ func probe(source: ShaderMaterial, glass: bool) -> bool:
         " local_inside=",local_inside," local_outside=",local_outside)
     viewport.get_texture().get_image().save_png(output.path_join("glass-local.png" if glass else "paint-local.png"))
     viewport.free()
-    return check(outside.get_luminance()>.1 and sheltered.get_luminance()<outside.get_luminance()*.1+.002
+    return check(paint_edge_ok and outside.get_luminance()>.1 and sheltered.get_luminance()<outside.get_luminance()*.1+.002
         and skylight.get_luminance()>outside.get_luminance()*.8
         and sky_open.get_luminance()>.02 and sky_blocked.get_luminance()<sky_open.get_luminance()*.15+.002
         and local_inside.get_luminance()>.03 and local_inside.get_luminance()>local_outside.get_luminance()*.8,
-        "Sun/sky shelter, real skylight or local-light reflection regression")
+        "Paint edge colour, sun/sky shelter, real skylight or local-light reflection regression")
 
 func run() -> void:
     root.unfocusable=true

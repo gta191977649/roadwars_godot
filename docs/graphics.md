@@ -541,7 +541,11 @@ at intersections. Painted and coated utility bumpers retain their authored finis
 No source geometry, normals, UVs or liveries are edited.
 
 Enhanced enamel uses a pigmented base (roughness .30) and a separate dielectric
-clearcoat (.72 strength, .18 roughness). Deep black glazing is an opaque next
+clearcoat (.72 strength, .18 roughness). In races, the captured direct-light
+clearcoat remains active, but enamel excludes its separate sky-IBL coat. Its base
+sky-specular response is attenuated by 96-99.8%, strongest at grazing angles, to
+retain the livery colour instead of bleaching body edges. Trim and exposed damage
+metal retain their environment response. Deep black glazing is an opaque next
 pass over the same mesh, writing scene depth and admitting no background. The
 opaque body pass excludes only the window mask, preserving opaque paint depth and
 shadow behavior. Window pigment is nearly black; surrounding-scene reflections
@@ -572,28 +576,21 @@ texel footprint to avoid distant shimmer, and follows the track's directional-li
 policy, including City Assault. `wheel_shine_test.gd` compares five view angles with
 the accent enabled/disabled and checks that rubber pixels remain unchanged.
 
-Enhanced Forward+ traces visible scene colour against the depth buffer for race and
-garage vehicles. Only smoked window glass receives screen-space reflections, with
-.26 strength before viewing-angle, coverage and confidence attenuation. Paint,
-lamp lenses, exposed metal, wheels, rubber, grilles and matte trim receive zero
-screen reflection, avoiding a pale scene-colour veil over the livery. Their existing
-direct-light highlights and base material response remain intact.
-Screen edges and distant cars fade to the original
-surface shading. Compatibility rendering retains opaque black glass and base
-finish response without screen-space tracing. These are modern presentation choices,
-not new reverse-engineering claims. Validate with
-`python scripts/smoke_vehicle_finish.py --roster` and its `--driver opengl3` variant.
-The 2026-12-07 run passed the complete twelve-chassis roster, six live Garage
-repaints, City Assault/Jackknife pipeline switches and Original restoration on
-Vulkan and OpenGL. Vulkan probes additionally verified finish-specific reflections
-and non-reflective rubber/trim. The glazing regression now requires red/blue backgrounds
-behind the actual glass shader to produce the same dark pane, while removing the
-pane must expose the bright background. This supersedes the earlier partial-transmission treatment.
+Vehicle reflections reuse Godot's existing sky/environment cubemap, derived from
+its authored sky texture. No vehicle screen-colour/depth pass, ray march or extra
+reflection render remains. Glass receives only 1.5-6% of its native sky response;
+paint receives .2-4%, with the lowest response at grazing angles. Native direct
+sun/local-light highlights remain separate. Opaque black glass still blocks road
+and interior backgrounds. Both Vulkan and OpenGL use this same low-cost policy.
+The former screen-reflection shader and material passes have been removed.
+`vehicle_shelter_test.gd` checks sky/roof response and blue-enamel colour retention
+at a grazing angle. The vehicle reflection probe checks the absence of screen
+reflection passes, opaque glass and direct directional highlights. These are modern
+presentation choices, not new reverse-engineering claims.
 
 City Assault has no visible sun. Its Enhanced race vehicles suppress directional
 specular highlights on paint, metal and glazing, while retaining diffuse skylight,
-environment response and local-light highlights. Their screen-space reflection
-energy is 55% of the normal vehicle setting. This weather adjustment is limited to
+environment response and local-light highlights. This weather adjustment is limited to
 City Assault races; garage and other-track vehicle materials keep their usual response.
 
 Enhanced vehicle glass receives native shadows and shares the body's baked roof-cover,

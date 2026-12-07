@@ -512,6 +512,7 @@ void fragment() {
 #endif
 #ifdef RW_PAINT
     // Pigmented base below a smooth dielectric clearcoat, without changing the livery.
+    float paint_environment = 1.0;
     ROUGHNESS = .30;
     SPECULAR = .46;
     CLEARCOAT = .72;
@@ -534,6 +535,7 @@ void fragment() {
     METALLIC = mix(METALLIC,.82*damage_finish.y,wear);
     SPECULAR = mix(SPECULAR,.45,wear);
     CLEARCOAT *= 1.0-wear;
+    paint_environment = enamel*(1.0-wear);
 #endif
 #endif
 #ifdef RW_TIRE
@@ -607,6 +609,14 @@ void fragment() {
     // Godot samples clearcoat sky IBL separately from the RADIANCE override.
     // Keep the captured lobe for local lights, but block outdoor IBL below roofs.
     CLEARCOAT *= 1.0-shelter;
+#ifdef RW_PAINT
+    // Keep the captured direct-light coat, but do not wash enamel edges with sky IBL.
+    // Trim and exposed damage metal retain their own environment response.
+    CLEARCOAT *= 1.0-paint_environment;
+    float paint_edge = pow(1.0-clamp(dot(NORMAL,VIEW),0.0,1.0),3.0);
+    float sky_rejection = paint_environment*mix(.96,.998,paint_edge);
+    RADIANCE.a = mix(RADIANCE.a,1.0,sky_rejection);
+#endif
 #endif
 #endif
 #else

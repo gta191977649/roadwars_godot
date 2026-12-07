@@ -24,12 +24,12 @@ func sample(image: Image, camera: Camera3D, uv: Vector2) -> Color:
     return value if RenderingServer.get_current_rendering_method()=="gl_compatibility" else value.srgb_to_linear()
 
 func probe(source: ShaderMaterial) -> bool:
-    # Execute the production material calculation; expose its three finish outputs as RGB.
+    # Expose the direct-light coat; native CLEARCOAT may exclude outdoor sky IBL.
     var code: String=source.shader.code
     var lighting := code.find("\nvoid light()")
     if lighting>=0: code=code.left(lighting)
     var end := code.rfind("\n}")
-    code=code.insert(end,"\n    ALBEDO=vec3(METALLIC,ROUGHNESS,CLEARCOAT);\n    EMISSION=vec3(0.0);\n")
+    code=code.insert(end,"\n    ALBEDO=vec3(METALLIC,ROUGHNESS,finish_coat);\n    EMISSION=vec3(0.0);\n")
     var start := code.find("render_mode")
     var stop := code.find(";",start)
     code=code.left(start)+"render_mode unshaded, cull_disabled, fog_disabled;"+code.substr(stop+1)
@@ -108,11 +108,7 @@ func run() -> void:
             var original := candidate.get_shader_parameter("vehicle_undamaged_paint") as Texture2D
             if not check(original!=null and original.get_width()==256,"Missing original livery reference"): return
             var glazing := candidate.next_pass as ShaderMaterial
-            if glazing and glazing.next_pass:
-                var reflection := glazing.next_pass as ShaderMaterial
-                if not check(reflection.get_shader_parameter("vehicle_damage_enabled")
-                        and reflection.get_shader_parameter("vehicle_undamaged_paint")==original,
-                        "Surface/reflection damage references differ"): return
+            if not check(glazing!=null and glazing.next_pass==null,"Damage material retained screen reflections"): return
             material=candidate
             break
     if not check(material!=null,"Live vehicle damage material missing"): return

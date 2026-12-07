@@ -79,9 +79,7 @@ func run() -> void:
             var glazing := mat.next_pass as ShaderMaterial
             if not check(glazing != null and is_equal_approx(float(glazing.get_shader_parameter("vehicle_directional_specular")),
                     0.0 if state.track == "city assault" else 1.0), "Glass directional highlight policy mismatch"): return
-            var reflected := glazing.next_pass as ShaderMaterial
-            if reflected and not check(is_equal_approx(float(reflected.get_shader_parameter("reflection_energy")),
-                    .55 if state.track == "city assault" else 1.0), "Vehicle scene reflection energy mismatch"): return
+            if not check(glazing.next_pass == null,"Vehicle still traces screen reflections"): return
         if "vec3 tread_slope" in mat.shader.code: found_wheel = true
     if not check(not finish_tiles.is_empty() and found_wheel, "Missing vehicle body or wheel finish"):
         return

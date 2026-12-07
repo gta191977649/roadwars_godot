@@ -3,7 +3,6 @@ extends SceneTree
 var host
 var out := ""
 var camera: Camera3D
-var invalid_wheel_pass := false
 
 func _initialize():
     call_deferred("run")
@@ -13,141 +12,6 @@ func frame() -> Image:
         await process_frame
         await RenderingServer.frame_post_draw
     return root.get_texture().get_image()
-
-func passes(node: Node) -> Dictionary:
-    var result := {}
-    for mesh in node.find_children("*","MeshInstance3D",true,false):
-        if not mesh.is_visible_in_tree() or not mesh.mesh: continue
-        for i in mesh.mesh.get_surface_count():
-            var mat := mesh.get_active_material(i) as ShaderMaterial
-            if not mat: continue
-            var holder := mat
-            var pass_ := holder.next_pass as ShaderMaterial
-            while pass_ and "uniform vec2 glass_lens" not in pass_.shader.code:
-                holder=pass_
-                pass_=holder.next_pass as ShaderMaterial
-            if not pass_ or "uniform vec2 glass_lens" not in pass_.shader.code: continue
-            if "vec3 tread_slope" in mat.shader.code and not pass_.get_shader_parameter("wheel_atlas"):
-                invalid_wheel_pass=true
-            result[holder]=pass_
-    return result
-
-func compare(scene: String, layers: Dictionary) -> bool:
-    for mat in layers: mat.next_pass=null
-    var off := await frame()
-    for mat in layers: mat.next_pass=layers[mat]
-    var on := await frame()
-    var changed := 0
-    for y in range(0,on.get_height(),2):
-        for x in range(0,on.get_width(),2):
-            var d := on.get_pixel(x,y)-off.get_pixel(x,y)
-            if maxf(absf(d.r),maxf(absf(d.g),absf(d.b)))>.008: changed+=1
-    if not out.is_empty():
-        off.save_png(out.path_join(scene+"-off.png"))
-        on.save_png(out.path_join(scene+"-on.png"))
-    print("VEHICLE_SSR ",scene," materials=",layers.size()," changed samples=",changed)
-    return changed>=4
-
-# A view ray from the centre of the tilted pane reflects sideways towards the
-# coloured box. Changing that off-centre target must change the centre pixel.
-func colour_probe(layer: ShaderMaterial) -> bool:
-    var viewport := SubViewport.new()
-    viewport.size=Vector2i(256,192)
-    viewport.own_world_3d=true
-    viewport.render_target_update_mode=SubViewport.UPDATE_ALWAYS
-    root.add_child(viewport)
-    var eye := Camera3D.new()
-    viewport.add_child(eye)
-    var pane := MeshInstance3D.new()
-    pane.mesh=QuadMesh.new()
-    pane.mesh.size=Vector2(2,2)
-    pane.position=Vector3(0,0,-5)
-    pane.rotation.y=PI*.25
-    var base := StandardMaterial3D.new()
-    base.shading_mode=BaseMaterial3D.SHADING_MODE_UNSHADED
-    base.albedo_color=Color(.06,.06,.06)
-    base.next_pass=layer.duplicate()
-    base.next_pass.set_shader_parameter("reflection_energy",1.0)
-    base.next_pass.set_shader_parameter("vehicle_damage_enabled",false)
-    base.next_pass.set_shader_parameter("wheel_atlas",false)
-    base.next_pass.set_shader_parameter("finish_metal_a",Vector4.ZERO)
-    base.next_pass.set_shader_parameter("finish_metal_b",Vector4.ZERO)
-    base.next_pass.set_shader_parameter("coverage_scale",1.0)
-    base.next_pass.set_shader_parameter("vertex_alpha_override",1.0)
-    base.next_pass.set_shader_parameter("finish_tile",Vector2(-1,-1))
-    base.next_pass.set_shader_parameter("glass_lens",Vector2(1,0))
-    base.next_pass.set_shader_parameter("diffuse_map",null)
-    base.next_pass.set_shader_parameter("alpha_cutoff",0)
-    pane.material_override=base
-    viewport.add_child(pane)
-    var target := MeshInstance3D.new()
-    target.mesh=BoxMesh.new()
-    target.mesh.size=Vector3(.6,2,.9)
-    target.position=Vector3(2,0,-5)
-    var pigment := StandardMaterial3D.new()
-    pigment.shading_mode=BaseMaterial3D.SHADING_MODE_UNSHADED
-    target.material_override=pigment
-    viewport.add_child(target)
-    var samples := []
-    for colour in [Color.RED,Color.BLUE]:
-        pigment.albedo_color=colour
-        await frame()
-        var im := viewport.get_texture().get_image()
-        samples.append(im.get_pixelv(im.get_size()/2))
-    # The blue target stays fixed while only the finish changes.
-    base.next_pass.set_shader_parameter("glass_lens",Vector2(0,1))
-    await frame()
-    var lens := viewport.get_texture().get_image().get_pixel(128,96)
-    var paint_mask := Image.create(2,2,false,Image.FORMAT_RGB8)
-    paint_mask.fill(Color.BLACK)
-    base.next_pass.set_shader_parameter("vehicle_finishes",ImageTexture.create_from_image(paint_mask))
-    base.next_pass.set_shader_parameter("finish_tile",Vector2.ZERO)
-    await frame()
-    var paint := viewport.get_texture().get_image().get_pixel(128,96)
-    # The exact same glass/lens pass on a pure trim texel must leave the base alone.
-    var trim_image := Image.create(2,2,false,Image.FORMAT_RGB8)
-    trim_image.fill(Color.BLUE)
-    base.next_pass.set_shader_parameter("vehicle_finishes",ImageTexture.create_from_image(trim_image))
-    base.next_pass.set_shader_parameter("finish_tile",Vector2.ZERO)
-    await frame()
-    var trim := viewport.get_texture().get_image().get_pixel(128,96)
-    # Metal must not receive screen colour even on the same black enamel mask.
-    base.next_pass.set_shader_parameter("vehicle_finishes",ImageTexture.create_from_image(paint_mask))
-    base.next_pass.set_shader_parameter("finish_metal_a",Vector4(0,0,256,256))
-    await frame()
-    var metal := viewport.get_texture().get_image().get_pixel(128,96)
-    base.next_pass.set_shader_parameter("finish_metal_a",Vector4.ZERO)
-    base.next_pass.set_shader_parameter("finish_tile",Vector2(-1,-1))
-    base.next_pass.set_shader_parameter("glass_lens",Vector2.ZERO)
-    base.next_pass.set_shader_parameter("wheel_atlas",true)
-    # Neither the wheel hub nor tire tread may receive screen colour.
-    var arrays := pane.mesh.surface_get_arrays(0)
-    var coordinates: PackedVector2Array = arrays[Mesh.ARRAY_TEX_UV]
-    for i in coordinates.size(): coordinates[i]=Vector2(27.0/256.0,-27.0/256.0)
-    arrays[Mesh.ARRAY_TEX_UV]=coordinates
-    var wheel_mesh := ArrayMesh.new()
-    wheel_mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES,arrays)
-    pane.mesh=wheel_mesh
-    await frame()
-    var rim := viewport.get_texture().get_image().get_pixel(128,96)
-    for i in coordinates.size(): coordinates[i]=Vector2(.5,-.90)
-    arrays[Mesh.ARRAY_TEX_UV]=coordinates
-    var tread_mesh := ArrayMesh.new()
-    tread_mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES,arrays)
-    pane.mesh=tread_mesh
-    await frame()
-    var rubber := viewport.get_texture().get_image().get_pixel(128,96)
-    base.next_pass=null
-    await frame()
-    var bare := viewport.get_texture().get_image().get_pixel(128,96)
-    viewport.free()
-    print("VEHICLE_SSR probe=",samples," lens=",lens," paint=",paint,
-        " metal=",metal," rim=",rim," rubber=",rubber)
-    var glass: Color = samples[1]
-    var glass_response := glass.srgb_to_linear().b - bare.srgb_to_linear().b
-    return (samples[0].r > samples[1].r + .03 and glass_response > .074
-        and glass.b > paint.b and lens == bare and paint == bare and trim == bare
-        and metal == bare and rim == bare and rubber == bare)
 
 func glass_probe(layer: ShaderMaterial) -> bool:
     var viewport := SubViewport.new()
@@ -235,19 +99,22 @@ func run():
     else:
         host.preview_frontend_screen("modify_vehicle",3.0,"")
     await frame()
-    var layers := passes(host)
-    var ok := not layers.is_empty() and not invalid_wheel_pass
-    if ok: ok=await compare("race" if race else "garage",layers)
-    if race and not layers.is_empty():
-        var probe := await colour_probe(layers.values()[0])
-        var glazing_ok := false
-        for holder in layers:
-            if "Smoked black glazing" in holder.shader.code:
-                glazing_ok=await glass_probe(holder)
-                break
-        host.classic_graphics_debug({"enhanced":false})
-        var cleared := passes(host).is_empty()
-        ok=ok and probe and glazing_ok and cleared
+    var ok := true
+    var glazing: ShaderMaterial
+    for mesh in host.find_children("*","MeshInstance3D",true,false):
+        if not mesh.is_visible_in_tree() or not mesh.mesh: continue
+        var mat := mesh.get_active_material(0) as ShaderMaterial
+        if not mat: continue
+        if "vec4 masks = vehicle_body_finish(UV);" in mat.shader.code:
+            var pane := mat.next_pass as ShaderMaterial
+            ok=ok and pane!=null and pane.next_pass==null
+            if pane: glazing=pane
+        if "vec3 tread_slope" in mat.shader.code: ok=ok and mat.next_pass==null
+    ok=ok and glazing!=null
+    if glazing: ok=ok and await glass_probe(glazing)
+    var capture := await frame()
+    if not out.is_empty(): capture.save_png(out.path_join("race-sky.png" if race else "garage-sky.png"))
+    print("VEHICLE_SKY native cubemap only, no screen-reflection passes: ",ok)
     root.remove_child(host)
     host.free()
     var drained_at := Time.get_ticks_msec()+200
