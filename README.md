@@ -1,4 +1,4 @@
-# RoadWars â€” C++ / Godot reconstruction
+# RoadWars (2000) C++ / Godot reconstruction
 
 An independent reconstruction of RoadWars, with portable C++20 game logic and
 Godot rendering, input and audio through GDExtension.
