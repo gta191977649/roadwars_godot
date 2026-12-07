@@ -573,13 +573,12 @@ policy, including City Assault. `wheel_shine_test.gd` compares five view angles 
 the accent enabled/disabled and checks that rubber pixels remain unchanged.
 
 Enhanced Forward+ traces visible scene colour against the depth buffer for race and
-garage vehicles. Windows have the clearest reflection, lamp covers receive a softer
-accent, and enamel reflects a blurred trace at grazing angles. Glass, lens, enamel
-and exposed metal share coverage helpers with the surface shaders; their trace
-weights are .42, .065, .12 and .38 before viewing-angle, coverage and confidence
-attenuation. Only the metal portion of the wheel receives a reflection pass.
-Rubber, grilles and matte trim
-receive zero screen reflection. Screen edges and distant cars fade to the original
+garage vehicles. Only smoked window glass receives screen-space reflections, with
+.26 strength before viewing-angle, coverage and confidence attenuation. Paint,
+lamp lenses, exposed metal, wheels, rubber, grilles and matte trim receive zero
+screen reflection, avoiding a pale scene-colour veil over the livery. Their existing
+direct-light highlights and base material response remain intact.
+Screen edges and distant cars fade to the original
 surface shading. Compatibility rendering retains opaque black glass and base
 finish response without screen-space tracing. These are modern presentation choices,
 not new reverse-engineering claims. Validate with

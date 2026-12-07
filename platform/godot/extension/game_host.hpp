@@ -159,6 +159,7 @@ class GameHost : public godot::Node, public LoopHooks {
     godot::Dictionary get_competition_state() const;
     godot::Vector2 get_race_debug_checkbox_position(int index) const;
     godot::Vector2 get_race_debug_inspect_position(int index) const;
+    godot::Vector2 get_race_debug_disclosure_position() const;
     int get_race_debug_line_count() const;
     bool request_race_debug_track(const godot::String& track);
     godot::Vector2 get_race_debug_track_position(int index) const;

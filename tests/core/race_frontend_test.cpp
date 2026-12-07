@@ -224,6 +224,7 @@ int main(int argc, char** argv) {
     constexpr std::string_view warning = "WEAPONS LOCKED";
     constexpr auto warning_count = warning.size() - 1;
     assert(renderer.ui.size() == unlocked_frame.size() + warning_count);
+    assert(renderer.ui.front().layout == UiLayout::top_center);
     const auto& warning_left = renderer.ui.front();
     const auto& warning_right = renderer.ui[warning_count - 1];
     // Native004823f2 anchor300, y5, horizontal-only integer centering.
@@ -234,10 +235,11 @@ int main(int argc, char** argv) {
         assert((ui_colors(renderer.ui[i])[0] == std::array<float, 4>{1, 0, 0, 102.f / 255}));
         assert((ui_colors(renderer.ui[i])[2] == std::array<float, 4>{1, 1, 0, 102.f / 255}));
     }
+    // The current visibility gate suppresses all HUD, including the warning.
     hud.set_visible(false);
-    assert(hud.update(frame) == Result::ok && renderer.ui.size() == warning_count);
+    assert(hud.update(frame) == Result::ok && renderer.ui.empty());
     racers[0].finished = true;
-    assert(hud.update(frame) == Result::ok && renderer.ui.size() == warning_count);
+    assert(hud.update(frame) == Result::ok && renderer.ui.empty());
     racers[0].finished = false;
     racers[0].eliminated = true;
     assert(hud.update(frame) == Result::ok && renderer.ui.empty());
@@ -259,6 +261,7 @@ int main(int argc, char** argv) {
     assert(hud.update(frame) == Result::ok);
     // Original Animal damage rect14,28..53,101, shiftedX31 and panelY352.
     const auto& internal = renderer.ui[renderer.ui.size() - 5];
+    assert(internal.layout == UiLayout::bottom_left);
     assert(ui_positions(internal)[0][0] == 45 && ui_positions(internal)[0][1] == 380);
     assert(ui_positions(internal)[2][0] == 84 && ui_positions(internal)[2][1] == 453);
     assert(ui_colors(internal)[0][0] == 1 && ui_colors(internal)[0][1] == 127.f / 255 &&

@@ -135,6 +135,22 @@ func run_test() -> void:
     var clock: int = host.get_simulation_ticks()
     await frames(5)
     require(host.get_simulation_ticks() == clock, "Viewer advanced gameplay physics")
+    # Narrow workspaces expose the same panels through actual pointer controls.
+    var before_resize: Dictionary = host.get_track_viewer_state()
+    for size in [Vector2i(480, 960), Vector2i(640, 480), Vector2i(1920, 540)]:
+        root.size = size
+        await frames(4)
+        if size.x < 960 * float(host.get_debug_dpi_scale()):
+            for panel in ["Library", "Inspector", "View"]:
+                await click_ui(panel)
+                var positions: Dictionary = host.get_track_viewer_state().ui_positions
+                require(positions.has(panel), "Narrow workspace panel missing")
+                var point := Vector2(positions[panel][0], positions[panel][1])
+                require(Rect2(Vector2.ZERO, Vector2(root.size)).has_point(point), "Panel switch is offscreen")
+        require(same_composition(before_resize, host.get_track_viewer_state()), "Resize changed viewer document")
+        require(host.get_simulation_ticks() == clock, "Resize advanced gameplay physics")
+    root.size = Vector2i(1280, 720)
+    await frames(4)
     var camera: Camera3D = host.get_node("Presentation/Camera")
     var center: Vector2 = camera.unproject_position(source_vector(initial.vehicles[0].position))
     button(center, MOUSE_BUTTON_LEFT, true)

@@ -61,6 +61,7 @@ class RaceFrontend {
     std::array<HudRect, 5> damage_regions_;
     int internal_offset_{}, shell_offset_{};
     bool equipment_loaded_{};
+    UiLayout layout_{UiLayout::center};
     Sprite fade_pixel_;
     float fade_remaining_{};
     float transition_opacity_{};

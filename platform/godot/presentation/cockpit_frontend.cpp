@@ -190,7 +190,6 @@ void CockpitFrontend::quad(std::vector<UiImage>& output, const Sprite& sprite, H
         src = {0, 0, sprite.width, sprite.height};
     UiImage q;
     q.texture = sprite.texture;
-    q.preserve_aspect = true;
     q.rect = {float(dst.x), float(dst.y), float(dst.width), float(dst.height)};
     const float u0 = static_cast<float>(src.x) / sprite.width;
     const float u1 = static_cast<float>(src.x + src.width) / sprite.width;
@@ -208,7 +207,7 @@ Result CockpitFrontend::draw(std::size_t index, float steering_fraction, float r
     (void)gear;
     (void)reverse;
     if (index >= cars_.size() || !std::isfinite(steering_fraction) || !std::isfinite(rpm) ||
-        !std::isfinite(speed) || !std::isfinite(aspect) || aspect <= 0 || aspect > 32 ||
+        !std::isfinite(speed) || !std::isfinite(aspect) || aspect <= 0 ||
         std::abs(steering_fraction) > 1000)
         return Result::invalid_argument;
     const auto& car = cars_[index];
@@ -217,10 +216,14 @@ Result CockpitFrontend::draw(std::size_t index, float steering_fraction, float r
         speed * 2.236997365951538f / car.max_mph * car.speed_range + car.speed_base;
     if (!std::isfinite(tach_angle) || !std::isfinite(speed_angle))
         return Result::invalid_argument;
-    const int extension = static_cast<int>(std::ceil(std::max(0.f, aspect * 480 - 640) / 2));
-    if (extension) {
-        quad(output, car.left_edge, {-extension, 0, extension, 480});
-        quad(output, car.right_edge, {640, 0, extension, 480});
+    const float extension = std::ceil(std::max(0.f, aspect * 480 - 640) / 2);
+    if (!std::isfinite(extension))
+        return Result::invalid_argument;
+    if (extension > 0) {
+        quad(output, car.left_edge, {0, 0, 1, 480});
+        output.back().rect = {-extension, 0, extension, 480};
+        quad(output, car.right_edge, {0, 0, 1, 480});
+        output.back().rect = {640, 0, extension, 480};
     }
     for (std::size_t tile = 0; tile < 8; ++tile)
         quad(output, car.tiles[tile], kTileDestinations[tile], kTileSources[tile]);

@@ -1,4 +1,5 @@
 #include "platform/godot/debug/imgui_overlay.hpp"
+#include "platform/godot/debug/responsive_window.hpp"
 #include <algorithm>
 #include <cfloat>
 #include <cmath>
@@ -129,7 +130,7 @@ void DebugOverlay::draw_race_debug(float width, float height) {
         ImVec2(std::max(180.f * scale_, width - 24 * scale_),
                std::max(100.f * scale_, height - 82 * scale_)));
     ImGui::SetNextWindowCollapsed(true, ImGuiCond_FirstUseEver);
-    if (ImGui::Begin("Race Debug", nullptr, ImGuiWindowFlags_NoSavedSettings)) {
+    if (begin_debug_window("Race Debug", nullptr, ImGuiWindowFlags_NoSavedSettings)) {
         const auto record_track = [&] {
             const auto low = ImGui::GetItemRectMin(), high = ImGui::GetItemRectMax();
             race_track_positions_.push_back({(low.x + high.x) * .5f, (low.y + high.y) * .5f});
@@ -300,7 +301,7 @@ void DebugOverlay::draw_race_debug(float width, float height) {
             ImVec2(std::max(200.0f, width - x - 12 * scale_), std::min(300 * scale_, height * .7f)),
             ImGuiCond_FirstUseEver);
         ImGui::SetNextWindowCollapsed(true, ImGuiCond_FirstUseEver);
-        if (ImGui::Begin("AI States", nullptr, ImGuiWindowFlags_NoSavedSettings)) {
+        if (begin_debug_window("AI States", nullptr, ImGuiWindowFlags_NoSavedSettings)) {
             constexpr const char* columns[]{
                 "AI",     "Character", "State",      "Substate", "Lap",      "Rank",  "Node",
                 "Target", "Speed",     "Target m/s", "Steer",    "Throttle", "Brake", "Recovery s"};
@@ -500,6 +501,14 @@ std::array<float, 2> DebugOverlay::race_checkbox_position(int index) const {
         return {};
     return race_checkbox_positions_[index];
 }
+std::array<float, 2> DebugOverlay::race_disclosure_position() const {
+    current();
+    const auto* window = ImGui::FindWindowByName("Race Debug");
+    if (!window)
+        return {};
+    const float inset = window->TitleBarHeight() * .5f;
+    return {window->Pos.x + inset, window->Pos.y + inset};
+}
 std::array<float, 2> DebugOverlay::race_inspect_position(int index) const {
     return index >= 0 && index < 7 ? race_inspect_positions_[index] : std::array<float, 2>{};
 }
@@ -582,8 +591,10 @@ ImDrawData* DebugOverlay::frame(float width, float height, float delta, float dp
     ImGui::NewFrame();
     if (exclusive_windows) {
         if (!hidden) {
-            if (show_console)
+            if (show_console) {
+                constrain_debug_window("Console");
                 console_->Draw();
+            }
             if (extra_windows)
                 extra_windows();
             if (show_console)
@@ -599,9 +610,10 @@ ImDrawData* DebugOverlay::frame(float width, float height, float delta, float dp
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(6 * scale_, 4 * scale_));
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(4 * scale_, 2 * scale_));
     ImGui::SetNextWindowCollapsed(false, ImGuiCond_FirstUseEver);
-    const bool profile_open = ImGui::Begin("Render profile", nullptr,
-                 ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings |
-                     ImGuiWindowFlags_NoFocusOnAppearing);
+    const bool profile_open =
+        begin_debug_window("Render profile", nullptr,
+                           ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings |
+                               ImGuiWindowFlags_NoFocusOnAppearing);
     if (profile_open) {
     const float target_ms = refresh_hz_ > 0 ? 1000.0f / refresh_hz_ : 0;
     const auto timing = frame_timing_.summary(target_ms);
@@ -657,12 +669,13 @@ ImDrawData* DebugOverlay::frame(float width, float height, float delta, float dp
         ImGui::SetNextWindowCollapsed(collapse_value_, ImGuiCond_Always);
         collapse_requested_ = false;
     }
+    constrain_debug_window("Console");
     console_->Draw();
     if (graphics && !graphics->track.empty()) {
         auto& g = *graphics;
         ImGui::SetNextWindowCollapsed(true, ImGuiCond_FirstUseEver);
         ImGui::SetNextWindowSize(ImVec2(330 * scale_, 430 * scale_), ImGuiCond_FirstUseEver);
-        if (ImGui::Begin("Enhanced Graphics")) {
+        if (begin_debug_window("Enhanced Graphics")) {
             ImGui::TextUnformatted(g.track.c_str());
             if (ImGui::Checkbox("Enhanced rendering", &g.enhanced)) {
                 g.view = 0;
@@ -715,7 +728,7 @@ ImDrawData* DebugOverlay::frame(float width, float height, float delta, float dp
         auto& g = *graphics;
         ImGui::SetNextWindowCollapsed(true, ImGuiCond_FirstUseEver);
         ImGui::SetNextWindowSize(ImVec2(350 * scale_, 440 * scale_), ImGuiCond_FirstUseEver);
-        if (ImGui::Begin("Enhanced VFX")) {
+        if (begin_debug_window("Enhanced VFX")) {
             ImGui::TextUnformatted(g.track.c_str());
             for (auto field : kVfxSwitches)
                 g.changed |= ImGui::Checkbox(field.label, &(g.*field.member));

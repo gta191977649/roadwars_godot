@@ -94,6 +94,7 @@ Result GodotFrontendCanvas::load(std::string& error) {
 }
 void GodotFrontendCanvas::begin() {
     commands_.clear();
+    layout_ = UiLayout::center;
     frame_result_ = Result::ok;
 }
 void GodotFrontendCanvas::append(std::span<const UiImage> commands) {
@@ -105,6 +106,7 @@ Result GodotFrontendCanvas::submit() {
 void GodotFrontendCanvas::sprite(const FrontendSprite& sprite, HudRect r, float alpha, float tint) {
     UiImage q;
     q.texture = sprite.texture;
+    q.layout = layout_;
     q.rect = {float(r.x), float(r.y), float(r.width), float(r.height)};
     q.top = q.bottom = {tint, tint, tint, alpha};
     commands_.push_back(q);
@@ -120,6 +122,8 @@ Result GodotFrontendCanvas::sprite(std::string_view path, HudRect r, float alpha
 }
 void GodotFrontendCanvas::rectangle(HudRect r, std::array<float, 4> color) {
     sprite(white_, r);
+    if (r.x == 0 && r.y == 0 && r.width == 640 && r.height == 480)
+        commands_.back().layout = UiLayout::fill;
     commands_.back().top = commands_.back().bottom = color;
 }
 int GodotFrontendCanvas::font_height(FrontendFont font, float scale) const {

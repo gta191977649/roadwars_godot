@@ -229,6 +229,7 @@ void RaceFrontend::sprite(const Sprite& sprite, HudRect rect, float alpha, float
                           float degrees, std::array<float, 2> pivot) {
     UiImage quad;
     quad.texture = sprite.texture;
+    quad.layout = layout_;
     quad.rect = {float(rect.x), float(rect.y), float(rect.width), float(rect.height)};
     quad.top = quad.bottom = {tint, tint, tint, alpha};
     quad.rotation_degrees = degrees;
@@ -268,6 +269,7 @@ void RaceFrontend::text(int x, int y, std::string_view value, bool countdown) {
 // RE-STUB: 93b4e4c301a5694b55e16977c2e52f4971bd9089659e3d58617c8af2368436c8:function:004e13f7
 Result RaceFrontend::update(const FrontendFrame& frame) {
     commands_.clear();
+    layout_ = UiLayout::center;
     if (!loaded_)
         return Result::unavailable;
     if (frame.start_countdown &&
@@ -286,6 +288,7 @@ Result RaceFrontend::update(const FrontendFrame& frame) {
             return Result::invalid_argument;
     const auto& player = frame.racers[frame.player_index];
     if (frame.replay) {
+        layout_ = UiLayout::bottom_center;
         // RE: 93b4e4c301a5694b55e16977c2e52f4971bd9089659e3d58617c8af2368436c8:function:0048e9e7
         const auto region = [&](HudRect destination, int x, int y, int w, int h, float alpha) {
             sprite(replay_base_, destination, alpha);
@@ -326,6 +329,7 @@ Result RaceFrontend::update(const FrontendFrame& frame) {
             return Result::unavailable;
     }
     if (visible_ && frame.weapon_lock_warning && !player.eliminated) {
+        layout_ = UiLayout::top_center;
         // 004823af..00482446: original English localization key006196e4.
         // The native anchor is300 (0x12c), rather than the other HUD labels'320.
         constexpr std::string_view label = "WEAPONS LOCKED";
@@ -339,6 +343,7 @@ Result RaceFrontend::update(const FrontendFrame& frame) {
             commands_[i].bottom = {1, 1, 0, 102.f / 255};
         }
     }
+    layout_ = UiLayout::center;
     if (!visible_)
         return submit();
     const bool terminal = player.eliminated || player.finished;
@@ -428,6 +433,7 @@ Result RaceFrontend::update(const FrontendFrame& frame) {
             return submit();
     }
     if (!terminal && speedometer_ && !frame.cockpit) {
+        layout_ = UiLayout::bottom_right;
         const auto mph = frame.speed * 2.236997365951538f;
         if (!std::isfinite(mph) || static_cast<double>(mph) > std::numeric_limits<int>::max() ||
             static_cast<double>(mph) < std::numeric_limits<int>::min())
@@ -441,7 +447,9 @@ Result RaceFrontend::update(const FrontendFrame& frame) {
         text(570, 452, frame.reverse ? "REV" : gears[frame.gear_index]);
     }
     // New diagnostic label requested by the host, not original game behavior.
+    layout_ = UiLayout::center;
     if (frame.developer_build) {
+        layout_ = UiLayout::bottom_center;
         constexpr std::string_view label = "DEV BUILD BY NURUPO";
         int width = -2;
         for (unsigned char character : label)
@@ -456,7 +464,9 @@ Result RaceFrontend::update(const FrontendFrame& frame) {
         for (auto i = first; i < commands_.size(); ++i)
             commands_[i].transform_layout(left, top, scale, scale);
     }
+    layout_ = UiLayout::center;
     if (!terminal && lap_update_ && frame.race_info && !frame.cockpit) {
+        layout_ = UiLayout::top_left;
         const auto& race = *frame.race_info;
         text(5, 5,
              "LAP " + std::to_string(std::min(race.completed_laps + 1, race.total_laps)) + "/" +
@@ -464,6 +474,7 @@ Result RaceFrontend::update(const FrontendFrame& frame) {
         text(5, font_.height() + 10,
              std::to_string(race.rank) + "/" + std::to_string(race.racer_count));
     }
+    layout_ = UiLayout::center;
     if (!frame.status_text.empty()) {
         int width = -2;
         for (unsigned char character : frame.status_text)
@@ -471,12 +482,14 @@ Result RaceFrontend::update(const FrontendFrame& frame) {
         text((640 - width) / 2, 100, frame.status_text);
     }
     if (!terminal && frame.equipment && !frame.cockpit) {
+        layout_ = UiLayout::bottom_left;
         const auto result = draw_equipment(*frame.equipment);
         if (result != Result::ok)
             return result;
     }
     if ((terminal || track_map_) &&
         (terminal || !frame.equipment || frame.equipment->selected_item == 0)) {
+        layout_ = frame.cockpit ? UiLayout::center : UiLayout::bottom_left;
         if (!frame.cockpit)
             sprite(map_texture_, {0, 352, 128, 128}, 0.7f);
         const auto map_origin = frame.cockpit ? cockpit_->map_offset(frame.cockpit_character)
@@ -510,6 +523,7 @@ Result RaceFrontend::update(const FrontendFrame& frame) {
                     sprite(finished_, rect, 1, tint);
             }
     }
+    layout_ = UiLayout::center;
     if (player.eliminated && frame.spectator_is_player) {
         constexpr std::string_view label = "CAR ELIMINATED";
         int width = -2;
@@ -523,13 +537,11 @@ Result RaceFrontend::update(const FrontendFrame& frame) {
         }
     }
     if (!terminal) {
+        layout_ = UiLayout::bottom_center;
         const auto result = draw_ammunition_notices(frame.ammunition_notices);
         if (result != Result::ok)
             return result;
     }
-    if (frame.cockpit)
-        for (auto& command : commands_)
-            command.preserve_aspect = true;
     return submit();
 }
 void RaceFrontend::advance_fade(float delta) {
@@ -537,6 +549,7 @@ void RaceFrontend::advance_fade(float delta) {
         fade_remaining_ = std::max(0.f, fade_remaining_ - delta);
 }
 Result RaceFrontend::submit() {
+    layout_ = UiLayout::fill;
     // User-requested transition covers the world and HUD, including hidden-HUD intros.
     if (fade_remaining_ > 0)
         sprite(fade_pixel_, {0, 0, 640, 480}, fade_remaining_ / .5f);

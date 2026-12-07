@@ -31,20 +31,12 @@ float border_fade(vec2 uv) {
 void fragment() {
     float coverage = texture(diffuse_map,UV).a*(vertex_alpha_override>=0.0 ? vertex_alpha_override : COLOR.a)*coverage_scale;
     if (coverage <= alpha_cutoff) discard;
-    vec4 masks = vec4(glass_lens,0.0,0.0);
-    float paint = 0.0;
-    float damaged_metal = 0.0;
-    if (finish_tile.x >= 0.0) {
-        masks = vehicle_body_finish(UV);
-        paint = max(0.0,1.0-dot(masks,vec4(1.0)));
-        vec2 damage_finish = vehicle_damage_finish(UV,texture(diffuse_map,UV).rgb);
-        float wear = damage_finish.x*max(0.0,1.0-dot(masks.rgb,vec3(1.0)));
-        damaged_metal = wear*damage_finish.y;
-        paint *= 1.0-wear;
-        masks.a *= 1.0-wear;
-    }
-    if (wheel_atlas) masks = vec4(0.0,0.0,0.0,vehicle_wheel_rim(UV));
-    float strength = (dot(masks,vec4(.42,.065,0.0,.38))+.12*paint+.22*damaged_metal)*reflection_energy;
+    // Only smoked window glass reflects screen colour. Paint and metal retain
+    // their surface-lighting response without an additive scene-colour veil.
+    if (wheel_atlas) discard;
+    float glass = finish_tile.x >= 0.0 ? vehicle_body_finish(UV).r : glass_lens.x;
+    if (glass < .5) discard;
+    float strength = .26*glass*reflection_energy;
     vec3 n = normalize(NORMAL);
     float facing = clamp(dot(n,VIEW),0.0,1.0);
     strength *= (.35+.65*pow(1.0-facing,2.0))*coverage;
@@ -88,8 +80,7 @@ void fragment() {
         previous=t;
     }
     if (confidence < .01) discard;
-    float blur = .65*masks.r + 2.0*masks.g + 1.1*masks.a + 2.2*paint + 3.8*damaged_metal;
-    vec3 reflected = textureLod(scene_colour,hit,blur).rgb;
+    vec3 reflected = textureLod(scene_colour,hit,.65).rgb;
     ALBEDO = reflected / (1.0+.16*max(max(reflected.r,reflected.g),reflected.b));
     ALPHA = strength*confidence;
 }

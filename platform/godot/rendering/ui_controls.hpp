@@ -23,10 +23,14 @@ class UiControls {
 uniform vec4 top_colour : source_color = vec4(1.0);
 uniform vec4 bottom_colour : source_color = vec4(1.0);
 uniform float item_height = 1.0;
+uniform vec2 backdrop_scale = vec2(1.0);
 varying float row;
 varying vec4 item_colour;
 void vertex() { row = VERTEX.y / max(item_height, .001); item_colour = COLOR; }
-void fragment() { COLOR = texture(TEXTURE, UV) * mix(top_colour, bottom_colour, clamp(row,0.0,1.0)) * item_colour; }
+void fragment() {
+    vec2 uv = clamp((UV - vec2(.5)) * backdrop_scale + vec2(.5), vec2(0.0), vec2(1.0));
+    COLOR = texture(TEXTURE, uv) * mix(top_colour, bottom_colour, clamp(row,0.0,1.0)) * item_colour;
+}
 )");
     }
     godot::Control* root() const { return root_; }
@@ -39,6 +43,19 @@ void fragment() { COLOR = texture(TEXTURE, UV) * mix(top_colour, bottom_colour, 
             if (!textures.contains(image.texture.value))
                 return Result::invalid_argument;
         prepare_materials(images);
+        if (std::any_of(images.begin(), images.end(), [](const auto& image) {
+                return image.layout == UiLayout::framed_background;
+            }) && backdrop_viewport_ != godot::Vector2(width, height)) {
+            if (backdrop_material_.is_null()) {
+                backdrop_material_.instantiate();
+                backdrop_material_->set_shader(shader_);
+            }
+            const float scale = std::min(width / 640, height / 480);
+            // Keep UI baked into the bitmap isotropic; only edge texels extend outward.
+            backdrop_material_->set_shader_parameter(
+                "backdrop_scale", godot::Vector2(width / (640 * scale), height / (480 * scale)));
+            backdrop_viewport_ = {width, height};
+        }
         const auto previous_used = used_;
         used_ = 0;
         for (const auto& image : images) {
@@ -67,7 +84,7 @@ void fragment() { COLOR = texture(TEXTURE, UV) * mix(top_colour, bottom_colour, 
             const bool region_changed =
                 first || item.last->atlas != image.atlas || item.texture_size != texture_size;
             if (first || texture_changed || region_changed || *item.last != image ||
-                (image.preserve_aspect && item.viewport_size != godot::Vector2(width, height)))
+                (item.viewport_size != godot::Vector2(width, height)))
                 ++updates_;
             if (texture_changed)
                 item.atlas->set_atlas(texture);
@@ -93,6 +110,8 @@ void fragment() { COLOR = texture(TEXTURE, UV) * mix(top_colour, bottom_colour, 
                 modulation =
                     godot::Color(1, 1, 1, image.top[3] == image.bottom[3] ? image.top[3] : 1);
             }
+            if (image.layout == UiLayout::framed_background)
+                material = backdrop_material_;
             if (item.material != material) {
                 item.image->set_material(material);
                 item.material = material;
@@ -100,12 +119,12 @@ void fragment() { COLOR = texture(TEXTURE, UV) * mix(top_colour, bottom_colour, 
             if (first || item.modulation != modulation)
                 item.image->set_self_modulate(modulation);
             item.modulation = modulation;
-            const bool layout_changed =
-                first || item.last->rect != image.rect ||
-                item.last->rotation_degrees != image.rotation_degrees ||
-                item.last->pivot != image.pivot || item.last->top_offset_x != image.top_offset_x ||
-                item.last->preserve_aspect != image.preserve_aspect ||
-                (image.preserve_aspect && item.viewport_size != godot::Vector2(width, height));
+            const bool layout_changed = first || item.last->rect != image.rect ||
+                                        item.last->rotation_degrees != image.rotation_degrees ||
+                                        item.last->pivot != image.pivot ||
+                                        item.last->top_offset_x != image.top_offset_x ||
+                                        item.last->layout != image.layout ||
+                                        (item.viewport_size != godot::Vector2(width, height));
             if (layout_changed) {
                 const float angle = image.rotation_degrees * 3.14159265358979323846f / 180;
                 godot::Transform2D pose(angle, godot::Vector2());
@@ -115,15 +134,12 @@ void fragment() { COLOR = texture(TEXTURE, UV) * mix(top_colour, bottom_colour, 
                                              image.rect.y - image.pivot[1]));
                 pose[1] = pose.basis_xform(godot::Vector2(
                     image.rect.height ? -image.top_offset_x / image.rect.height : 0, 1));
-                if (image.preserve_aspect) {
-                    const float scale = std::min(width / 640, height / 480);
-                    godot::Transform2D fit;
-                    fit[0] = {scale * 640 / width, 0};
-                    fit[1] = {0, scale * 480 / height};
-                    fit[2] = {(width - 640 * scale) * 320 / width,
-                              (height - 480 * scale) * 240 / height};
-                    pose = fit * pose;
-                }
+                const auto layout = ui_transform(width, height, image.layout);
+                godot::Transform2D fit;
+                fit[0] = {layout.scale_x, 0};
+                fit[1] = {0, layout.scale_y};
+                fit[2] = {layout.offset_x, layout.offset_y};
+                pose = fit * pose;
                 item.placement->set_transform(pose);
                 item.placement->set_visible(image.rect.width > 0 && image.rect.height > 0);
             }
@@ -205,6 +221,8 @@ void fragment() { COLOR = texture(TEXTURE, UV) * mix(top_colour, bottom_colour, 
     };
     godot::Control* root_{};
     godot::Ref<godot::Shader> shader_;
+    godot::Ref<godot::ShaderMaterial> backdrop_material_;
+    godot::Vector2 backdrop_viewport_;
     std::vector<Item> items_;
     std::size_t used_{};
     std::uint64_t updates_{};

@@ -1,4 +1,5 @@
 #pragma once
+#include "game_src/interfaces/ui_layout.hpp"
 #include "game_src/unresolved/race_frontend.hpp"
 #include "game_src/unresolved/race_loadout.hpp"
 #include "game_src/unresolved/vehicle_damage_visuals.hpp"
@@ -44,6 +45,14 @@ class FrontendCanvas {
     virtual Result load(std::string& error) = 0;
     virtual Result asset(std::string_view path, FrontendSprite& output) = 0;
     virtual void begin() = 0;
+    virtual void set_layout(UiLayout) = 0;
+    Result layout_sprite(std::string_view path, HudRect rect, UiLayout layout, float alpha = 1,
+                         float tint = 1) {
+        set_layout(layout);
+        const auto result = sprite(path, rect, alpha, tint);
+        set_layout(UiLayout::center);
+        return result;
+    }
     virtual void append(const FrontendLayerState&) = 0;
     virtual FrontendLayerState commands() const = 0;
     virtual Result submit() = 0;

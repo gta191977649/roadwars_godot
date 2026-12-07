@@ -123,6 +123,8 @@ void GameHost::_bind_methods() {
                                 &GameHost::competition_test_step);
     godot::ClassDB::bind_method(godot::D_METHOD("get_competition_state"),
                                 &GameHost::get_competition_state);
+    godot::ClassDB::bind_method(godot::D_METHOD("get_race_debug_disclosure_position"),
+                                &GameHost::get_race_debug_disclosure_position);
     godot::ClassDB::bind_method(godot::D_METHOD("get_race_debug_inspect_position", "index"),
                                 &GameHost::get_race_debug_inspect_position);
     godot::ClassDB::bind_method(godot::D_METHOD("get_race_debug_checkbox_position", "index"),
@@ -720,8 +722,9 @@ void GameHost::_input(const godot::Ref<godot::InputEvent>& event) {
                 motion.is_valid() ? motion->get_position() : button->get_position();
             const auto size = get_viewport()->get_visible_rect().size;
             if (!frontend_input_.pointer_accept && size.x > 0 && size.y > 0) {
-                frontend_input_.pointer_x = position.x * 640 / size.x;
-                frontend_input_.pointer_y = position.y * 480 / size.y;
+                const auto pointer = ui_transform(size.x, size.y).inverse(position.x, position.y);
+                frontend_input_.pointer_x = pointer[0];
+                frontend_input_.pointer_y = pointer[1];
             }
             frontend_input_.pointer_moved |= motion.is_valid();
             const bool clicked = button.is_valid() && button->is_pressed() &&
@@ -2058,7 +2061,8 @@ void GameHost::present_test_frame() {
             const auto size = get_viewport()->get_visible_rect().size;
             renderer_->resize_hud(size.x, size.y);
         }
-        if (race_ && vehicle_ && entry_ && !race_preview_) {
+        // Loading owns the UI until the prepared race is handed off from the menu.
+        if (race_ && vehicle_ && entry_ && !race_preview_ && !menu_) {
             const auto alpha = entry_->interpolation_alpha();
             race_->configure_view_at(renderer_->interpolated_camera_position(alpha));
             renderer_->present_interpolated(alpha);
@@ -2963,6 +2967,12 @@ godot::Dictionary GameHost::get_competition_state() const {
     if (menu_ && menu_->screen() == "loading")
         state["phase"] = "loading";
     return state;
+}
+godot::Vector2 GameHost::get_race_debug_disclosure_position() const {
+    if (!debug_overlay_)
+        return {};
+    const auto position = debug_overlay_->ui().race_disclosure_position();
+    return {position[0], position[1]};
 }
 godot::Vector2 GameHost::get_race_debug_inspect_position(int index) const {
     if (!debug_overlay_)

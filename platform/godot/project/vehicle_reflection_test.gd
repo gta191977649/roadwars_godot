@@ -111,7 +111,7 @@ func colour_probe(layer: ShaderMaterial) -> bool:
     base.next_pass.set_shader_parameter("finish_tile",Vector2.ZERO)
     await frame()
     var trim := viewport.get_texture().get_image().get_pixel(128,96)
-    # Metal receives its own response even on the same black enamel mask.
+    # Metal must not receive screen colour even on the same black enamel mask.
     base.next_pass.set_shader_parameter("vehicle_finishes",ImageTexture.create_from_image(paint_mask))
     base.next_pass.set_shader_parameter("finish_metal_a",Vector4(0,0,256,256))
     await frame()
@@ -120,7 +120,7 @@ func colour_probe(layer: ShaderMaterial) -> bool:
     base.next_pass.set_shader_parameter("finish_tile",Vector2(-1,-1))
     base.next_pass.set_shader_parameter("glass_lens",Vector2.ZERO)
     base.next_pass.set_shader_parameter("wheel_atlas",true)
-    # The same reflected target must appear on a hub but never on the tire tread.
+    # Neither the wheel hub nor tire tread may receive screen colour.
     var arrays := pane.mesh.surface_get_arrays(0)
     var coordinates: PackedVector2Array = arrays[Mesh.ARRAY_TEX_UV]
     for i in coordinates.size(): coordinates[i]=Vector2(27.0/256.0,-27.0/256.0)
@@ -146,8 +146,8 @@ func colour_probe(layer: ShaderMaterial) -> bool:
     var glass: Color = samples[1]
     var glass_response := glass.srgb_to_linear().b - bare.srgb_to_linear().b
     return (samples[0].r > samples[1].r + .03 and glass_response > .074
-        and glass.b > paint.b and lens.b > bare.b and paint.b > bare.b and trim == bare
-        and metal.b > paint.b and rim.b > bare.b and rubber == bare)
+        and glass.b > paint.b and lens == bare and paint == bare and trim == bare
+        and metal == bare and rim == bare and rubber == bare)
 
 func glass_probe(layer: ShaderMaterial) -> bool:
     var viewport := SubViewport.new()

@@ -23,12 +23,12 @@ struct UiImage {
     std::array<float, 4> top{1, 1, 1, 1}, bottom{1, 1, 1, 1};
     float rotation_degrees{}, top_offset_x{};
     std::array<float, 2> pivot{};
-    bool preserve_aspect{};
+    UiLayout layout{UiLayout::center};
     bool operator==(const UiImage& other) const {
         return texture.value == other.texture.value && rect == other.rect && atlas == other.atlas &&
                top == other.top && bottom == other.bottom &&
                rotation_degrees == other.rotation_degrees && top_offset_x == other.top_offset_x &&
-               pivot == other.pivot && preserve_aspect == other.preserve_aspect;
+               pivot == other.pivot && layout == other.layout;
     }
     void transform_layout(float x, float y, float sx, float sy) {
         rect = {x + rect.x * sx, y + rect.y * sy, rect.width * sx, rect.height * sy};

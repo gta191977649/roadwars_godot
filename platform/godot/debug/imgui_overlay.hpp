@@ -69,6 +69,7 @@ class DebugOverlay {
     std::size_t race_debug_line_count() const { return race_debug_line_count_; }
     std::array<float, 2> race_checkbox_position(int index) const;
     std::array<float, 2> race_inspect_position(int index) const;
+    std::array<float, 2> race_disclosure_position() const;
     std::array<float, 2> race_track_position(int index) const;
 
   private:

@@ -87,7 +87,7 @@ void footer(FrontendCanvas& canvas) {
                 0x64ffffff);
 }
 Result background(FrontendCanvas& canvas) {
-    return canvas.sprite("Screens/Background.bmp", {0, 0, 640, 480});
+    return canvas.layout_sprite("Screens/Background.bmp", {0, 0, 640, 480}, UiLayout::cover);
 }
 Result original_size(FrontendCanvas& canvas, std::string_view path, int x, int y,
                      FrontendSprite& sprite, float alpha = 1) {
@@ -252,8 +252,8 @@ Result draw_results(FrontendCanvas& canvas, const FrontendCustomState& state) {
 Result draw_summary(FrontendCanvas& canvas, const FrontendCustomState& state) {
     if (state.racers.size() > 6)
         return Result::invalid_argument;
-    auto result =
-        canvas.sprite("Tracks/" + state.track + "/16RaceSummaryBackground.bmp", {0, 0, 640, 480});
+    auto result = canvas.layout_sprite("Tracks/" + state.track + "/16RaceSummaryBackground.bmp",
+                                       {0, 0, 640, 480}, UiLayout::framed_background);
     if (result != Result::ok)
         return result;
     canvas.text(FrontendFont::title, 320, 34, uppercase(state.track), true, 1,
@@ -361,7 +361,8 @@ Result draw_pause(FrontendCanvas& canvas, const FrontendCustomState& state) {
     float opacity{};
     if (config.number("INFO", "FADEOPACITY", opacity) != Result::ok)
         return Result::invalid_argument;
-    result = canvas.sprite("Game Menu/16Fade.bmp", {0, 0, 640, 480}, opacity);
+    result =
+        canvas.layout_sprite("Game Menu/16Fade.bmp", {0, 0, 640, 480}, UiLayout::fill, opacity);
     if (result != Result::ok)
         return result;
     FrontendSprite panel;
@@ -1151,11 +1152,12 @@ Result FrontendCustom::draw(FrontendCanvas& canvas, const FrontendCustomState& s
                         0xff80ffff);
         result = Result::ok;
     } else if (state.screen == "loading") {
-        result =
-            !state.preview_data && state.fields.contains("CHARACTER")
-                ? canvas.sprite("Characters/" + state.fields.at("CHARACTER") + "/16Portrait.bmp",
-                                {0, 0, 640, 480})
-                : background(canvas);
+        canvas.rectangle({0, 0, 640, 480}, {0, 0, 0, 1});
+        result = !state.preview_data && state.fields.contains("CHARACTER")
+                     ? canvas.layout_sprite("Characters/" + state.fields.at("CHARACTER") +
+                                                "/16Portrait.bmp",
+                                            {0, 0, 640, 480}, UiLayout::center)
+                     : canvas.sprite("Screens/Background.bmp", {0, 0, 640, 480});
         canvas.text(FrontendFont::small, 41, 352, "LOADING");
         canvas.text(FrontendFont::small, 320,
                     static_cast<float>(449 - canvas.font_height(FrontendFont::small)),

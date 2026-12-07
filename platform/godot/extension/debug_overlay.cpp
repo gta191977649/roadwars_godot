@@ -1,14 +1,14 @@
-#include "platform/godot/rendering/godot_scene_presentation.hpp"
-#include "platform/godot/extension/frame_trace.hpp"
 #include "platform/godot/extension/debug_overlay.hpp"
-#include "platform/godot/rendering/entity_scene.hpp"
 #include "game_src/core/not_implemented.hpp"
+#include "platform/godot/debug/responsive_window.hpp"
+#include "platform/godot/extension/frame_trace.hpp"
+#include "platform/godot/rendering/entity_scene.hpp"
+#include "platform/godot/rendering/godot_scene_presentation.hpp"
 #include <algorithm>
 #include <cstdio>
-#include <godot_cpp/classes/display_server.hpp>
 #include <godot_cpp/classes/dir_access.hpp>
+#include <godot_cpp/classes/display_server.hpp>
 #include <godot_cpp/classes/engine.hpp>
-#include <godot_cpp/classes/time.hpp>
 #include <godot_cpp/classes/file_access.hpp>
 #include <godot_cpp/classes/image.hpp>
 #include <godot_cpp/classes/input_event_key.hpp>
@@ -16,6 +16,7 @@
 #include <godot_cpp/classes/input_event_mouse_motion.hpp>
 #include <godot_cpp/classes/os.hpp>
 #include <godot_cpp/classes/rendering_server.hpp>
+#include <godot_cpp/classes/time.hpp>
 #include <godot_cpp/variant/packed_color_array.hpp>
 #include <godot_cpp/variant/packed_vector2_array.hpp>
 #include <imgui.h>
@@ -202,7 +203,8 @@ void DebugOverlayAdapter::draw_material_lab() {
                                   std::min(640 * scale, display.y - 24 * scale)),
                             ImGuiCond_FirstUseEver);
     bool open = true;
-    if (ImGui::Begin("RoadWars Material Lab", &open, ImGuiWindowFlags_NoSavedSettings)) {
+    if (extensions::begin_debug_window("RoadWars Material Lab", &open,
+                                       ImGuiWindowFlags_NoSavedSettings)) {
         if (material_preview_.is_valid()) {
             const float width = std::min(ImGui::GetContentRegionAvail().x, 620 * scale);
             ImGui::Image(reinterpret_cast<ImTextureID>(2), ImVec2(width, width / 3.1f));

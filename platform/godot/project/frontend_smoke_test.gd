@@ -69,6 +69,27 @@ func run_test() -> void:
         host.present_test_frame()
         await process_frame
         await RenderingServer.frame_post_draw
+    # Resize presentation repeatedly without advancing gameplay.
+    var ticks = host.get_simulation_ticks()
+    var position = host.get_vehicle_position()
+    for size in [Vector2i(640, 480), Vector2i(960, 540), Vector2i(1280, 800), Vector2i(1920, 540), Vector2i(720, 720), Vector2i(480, 960), Vector2i(160, 900)]:
+        root.size = size
+        await process_frame
+        host.present_test_frame()
+        var scale := minf(root.size.x / 640.0, root.size.y / 480.0)
+        var corners := 0
+        for image in host.find_children("Image", "TextureRect", true, false):
+            if not image.is_visible_in_tree(): continue
+            var pose: Transform2D = image.get_global_transform_with_canvas()
+            if absf(absf(pose.determinant()) - scale * scale) > .001:
+                fail("Race HUD changed aspect ratio")
+                return
+            if image.size == Vector2(128, 128) and absf(pose.origin.y + 128 * scale - root.size.y) < .01:
+                if absf(pose.origin.x) < .01 or absf(pose.origin.x + 128 * scale - root.size.x) < .01:
+                    corners += 1
+        if corners < 2 or host.get_simulation_ticks() != ticks or host.get_vehicle_position() != position:
+            fail("Race HUD lost edge anchors or resize changed simulation")
+            return
     if not host.drive_test_step(1.0 / 30, 0, 0, 0, true):
         fail("HUD reset failed")
         return
@@ -87,5 +108,9 @@ func run_test() -> void:
         fail("Frontend teardown retained RIDs")
         return
     host.free()
+    # Let the silent audio mixer retire stopped playback before engine shutdown.
+    await create_timer(.2).timeout
+    for frame in 3:
+        await process_frame
     print("ROADWARS_FRONTEND_SMOKE_OK: textures, player motion, reset, resize, 3 restarts")
     quit(0)

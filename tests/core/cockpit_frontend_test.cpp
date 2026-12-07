@@ -45,7 +45,7 @@ bool equal(const std::vector<UiImage>& a, const std::vector<UiImage>& b) {
     for (std::size_t i = 0; i < a.size(); ++i)
         if (a[i].texture.value != b[i].texture.value || ui_positions(a[i]) != ui_positions(b[i]) ||
             ui_uv(a[i]) != ui_uv(b[i]) || ui_colors(a[i]) != ui_colors(b[i]) ||
-            a[i].preserve_aspect != b[i].preserve_aspect)
+            a[i].layout != b[i].layout)
             return false;
     return true;
 }
@@ -53,7 +53,7 @@ void validate_quads(const std::vector<UiImage>& images, const CaptureRenderer& r
     require(!images.empty(), "Cockpit emitted no images");
     for (const auto& q : images) {
         require(renderer.textures.contains(q.texture.value), "Unknown texture");
-        require(q.preserve_aspect, "Cockpit quad escaped isotropic space");
+        require(q.layout == UiLayout::center, "Cockpit quad escaped isotropic space");
         for (const auto& p : ui_positions(q))
             require(std::isfinite(p[0]) && std::isfinite(p[1]), "Nonfinite cockpit geometry");
         for (const auto& uv : ui_uv(q))

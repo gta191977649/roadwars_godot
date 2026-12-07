@@ -16,6 +16,7 @@ def main():
     parser.add_argument('--driver', choices=('vulkan', 'metal', 'opengl3'))
     parser.add_argument('--project-dir', type=Path,
                         help='Optional staged Godot project for testing while the game is running')
+    parser.add_argument('--responsive-ui', action='store_true', help='Check all frontend pages through repeated aspect-ratio changes')
     parser.add_argument('--races', action='store_true', help='Check live Single/Quick menu launches, Loading and BGM')
     parser.add_argument('--style', action='store_true', help='Check native notice style, Track/Summary fonts and icon transitions')
     parser.add_argument('--season', action='store_true', help='Check Season profile creation, Garage, race launch, reload and deletion')
@@ -27,16 +28,16 @@ def main():
     args = parser.parse_args()
     if args.project_dir is None:
         args.project_dir = ROOT / 'platform/godot/project'
-        if args.season or args.season_load or args.style:
-            label = 'style' if args.style else 'season_load' if args.season_load else 'season'
-            name = ('RoadWars Existing Season Read Test' if args.season_load
+        if args.responsive_ui or args.season or args.season_load or args.style:
+            label = 'responsive' if args.responsive_ui else 'style' if args.style else 'season_load' if args.season_load else 'season'
+            name = ('RoadWars Responsive UI Test' if args.responsive_ui else 'RoadWars Existing Season Read Test' if args.season_load
                     else 'RoadWars Frontend Style Test' if args.style else 'RoadWars Season Smoke Test')
             args.project_dir = stage_project(args.project_dir,
                                             ROOT / 'build/frontend_validation' / label, name)
     config = json.loads((ROOT / 'config.local.json').read_text())
     capture_dir = ROOT / 'build' / 'frontend_captures'
     capture_dir.mkdir(parents=True, exist_ok=True)
-    script = 'frontend_style_smoke_test' if args.style else 'season_menu_smoke_test' if args.season or args.season_load else 'garage_ui_smoke_test' if args.garage_ui else 'replay_smoke_test' if args.replay else 'title_attract_smoke_test' if args.attract else 'race_menu_smoke_test' if args.races else 'menu_smoke_test'
+    script = 'responsive_ui_smoke_test' if args.responsive_ui else 'frontend_style_smoke_test' if args.style else 'season_menu_smoke_test' if args.season or args.season_load else 'garage_ui_smoke_test' if args.garage_ui else 'replay_smoke_test' if args.replay else 'title_attract_smoke_test' if args.attract else 'race_menu_smoke_test' if args.races else 'menu_smoke_test'
     if not (args.project_dir / 'project.godot').is_file():
         raise ValueError('Validation project must contain project.godot')
     command = [str(runtime_executable()), '--audio-driver', 'Dummy', '--path', str(args.project_dir.resolve()),
@@ -62,9 +63,19 @@ def main():
         startup.dwFlags |= subprocess.STARTF_USESHOWWINDOW
         startup.wShowWindow = 0
         options['startupinfo'] = startup
-    result = subprocess.run(command, cwd=ROOT, capture_output=True, text=True, timeout=240 if args.season else 120, **options)
+    if not (args.project_dir / '.godot/global_script_class_cache.cfg').is_file():
+        imported = subprocess.run([config['godot_executable'], '--audio-driver', 'Dummy',
+                                   '--headless', '--editor', '--import', '--quit', '--path',
+                                   str(args.project_dir.resolve())], cwd=ROOT, capture_output=True,
+                                  text=True, timeout=120, **options)
+        if imported.returncode:
+            print(imported.stdout + imported.stderr)
+            return 1
+    result = subprocess.run(command, cwd=ROOT, capture_output=True, text=True, timeout=300 if args.responsive_ui else 240 if args.season else 120, **options)
     output = result.stdout + '\n' + result.stderr
     log_name = 'frontend_smoke_headless.log' if args.headless else 'frontend_smoke.log'
+    if args.responsive_ui:
+        log_name = 'responsive_ui_smoke' + ('_headless' if args.headless else '') + '.log'
     if args.attract:
         log_name = 'title_attract_smoke' + ('_headless' if args.headless else '') + '.log'
     if args.replay:
@@ -80,6 +91,8 @@ def main():
     (ROOT / 'build' / log_name).write_text(output, encoding='utf-8')
     print(output)
     marker = 'ROADWARS_SEASON_MENU_SMOKE_OK' if args.season else 'ROADWARS_GARAGE_UI_SMOKE_OK' if args.garage_ui else 'ROADWARS_REPLAY_SMOKE_OK' if args.replay else 'ROADWARS_TITLE_ATTRACT_SMOKE_OK' if args.attract else 'ROADWARS_RACE_MENU_SMOKE_OK' if args.races else 'ROADWARS_MENU_SMOKE_OK'
+    if args.responsive_ui:
+        marker = 'ROADWARS_RESPONSIVE_UI_SMOKE_OK'
     if args.season_load:
         marker = 'ROADWARS_SEASON_LOAD_SMOKE_OK'
     if args.style:

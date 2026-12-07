@@ -17,6 +17,7 @@ class GodotFrontendCanvas final : public FrontendCanvas {
     Result bitmap(const Bitmap&, FrontendSprite& output);
     void release(FrontendSprite&);
     void begin();
+    void set_layout(UiLayout layout) override { layout_ = layout; }
     void append(const FrontendLayerState&) override;
     void append(std::span<const UiImage> commands);
     void sprite_region(const FrontendSprite&, HudRect, HudRect, std::array<float, 4>) override;
@@ -51,5 +52,6 @@ class GodotFrontendCanvas final : public FrontendCanvas {
     std::vector<UiImage> commands_;
     std::string error_;
     Result frame_result_{Result::ok};
+    UiLayout layout_{UiLayout::center};
 };
 } // namespace roadwars

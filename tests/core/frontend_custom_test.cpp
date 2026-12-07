@@ -96,6 +96,18 @@ int main(int argc, char** argv) {
             return 1;
         }
         {
+            FrontendCustomState loading;
+            loading.screen = "loading";
+            loading.preview_data = false;
+            loading.fields["CHARACTER"] = "Animal";
+            loading.loading_progress = .5f;
+            canvas.begin();
+            assert(FrontendCustom::draw(canvas, loading, error) == Result::ok);
+            assert(canvas.images().front().layout == UiLayout::fill);
+            for (const auto& q : canvas.images().subspan(1))
+                assert(q.layout == UiLayout::center);
+        }
+        {
             FrontendCustomState summary;
             summary.screen = "start_race_summary";
             summary.racers = {{"Animal", "PLAYER", 12, 25000, true, {}}};
@@ -109,6 +121,9 @@ int main(int argc, char** argv) {
             assert(garage.width == 256 && garage.height == 256);
             canvas.begin();
             assert(FrontendCustom::draw(canvas, summary, error) == Result::ok);
+            assert(canvas.images().front().layout == UiLayout::framed_background);
+            for (const auto& q : canvas.images().subspan(1))
+                assert(q.layout == UiLayout::center);
             bool large{}, small{}, name{}, point{};
             for (const auto& q : canvas.images()) {
                 if (q.texture.value == garage.texture.value)

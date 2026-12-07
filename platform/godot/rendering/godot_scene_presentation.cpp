@@ -659,24 +659,19 @@ Result GodotScenePresentation::apply_ui_state(std::span<const UiImage> quads) {
     const auto result = hud_control_->set_images(quads, textures_, hud_width_, hud_height_);
     aspect_hud_pixels_.clear();
     for (std::size_t index = 0; index < quads.size(); ++index)
-        if (quads[index].preserve_aspect)
+        if (quads[index].layout == UiLayout::center)
             aspect_hud_pixels_.push_back(hud_control_->pixels(index));
     return result;
 }
 
 void GodotScenePresentation::resize_hud(float width, float height) {
-    ui_resize_pending_ |= width!=hud_width_ || height!=hud_height_;
-    if (width > 0 && height > 0) {
-        hud_width_ = width;
-        hud_height_ = height;
-    }
-    if (!hud_canvas_ || width <= 0 || height <= 0)
+    if (!valid_ui_size(width, height))
         return;
-    godot::Transform2D transform;
-    transform[0] = {width / 640, 0};
-    transform[1] = {0, height / 480};
-    if(hud_canvas_->get_transform()!=transform) hud_canvas_->set_transform(transform);
+    ui_resize_pending_ |= width != hud_width_ || height != hud_height_;
+    hud_width_ = width;
+    hud_height_ = height;
 }
+
 void GodotScenePresentation::set_hud_visible(bool visible) {
     if (hud_control_)
         hud_control_->root()->set_visible(visible);

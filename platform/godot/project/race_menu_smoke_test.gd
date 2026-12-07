@@ -24,6 +24,28 @@ func step(command: String = "", elapsed: float = 0.31) -> bool:
 func capture(name: String, settle: bool = true) -> void:
     if DisplayServer.get_name() == "headless":
         return
+    if host.get_frontend_screen() == "loading":
+        var original_size := root.size
+        var before: Dictionary = host.get_competition_state()
+        for size in [Vector2i(960, 540), Vector2i(1920, 540), Vector2i(480, 960)]:
+            root.size = size
+            await process_frame
+            host.present_test_frame()
+            await RenderingServer.frame_post_draw
+            var picture := root.get_texture().get_image()
+            var point := Vector2i(1, root.size.y / 2) if size.x > size.y else Vector2i(root.size.x / 2, 1)
+            var colour := picture.get_pixelv(point)
+            if not require(maxf(colour.r, maxf(colour.g, colour.b)) < .004, "Live Loading border is not black"):
+                return
+            for arg in OS.get_cmdline_user_args():
+                if arg.begins_with("--capture-dir="):
+                    require(picture.save_png(arg.trim_prefix("--capture-dir=").path_join(
+                        "%s_%dx%d.png" % [name, size.x, size.y])) == OK, "Loading capture failed")
+            if not require(host.get_competition_state().get("loading_progress") == before.get("loading_progress"), "Resize advanced Loading"):
+                return
+        root.size = original_size
+        await process_frame
+        host.present_test_frame()
     if settle and host.get_frontend_screen() != "loading":
         host.frontend_test_step(0.31, "")
     await RenderingServer.frame_post_draw

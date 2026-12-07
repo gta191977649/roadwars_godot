@@ -52,7 +52,13 @@ class GodotFrontendMovie final : public FrontendMovie {
                 return result;
             index_ = index;
         }
-        canvas.sprite(frame_, destination);
+        // Fit the decoded movie inside its authored destination without distortion.
+        const float scale = std::min(float(destination.width) / frame_.width,
+                                     float(destination.height) / frame_.height);
+        const int width = static_cast<int>(frame_.width * scale);
+        const int height = static_cast<int>(frame_.height * scale);
+        canvas.sprite(frame_, {destination.x + (destination.width - width) / 2,
+                               destination.y + (destination.height - height) / 2, width, height});
         return Result::ok;
     }
   private:

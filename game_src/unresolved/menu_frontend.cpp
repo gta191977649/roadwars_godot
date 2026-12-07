@@ -1507,7 +1507,7 @@ Result MenuFrontend::advance(double elapsed, const FrontendInput& input, std::st
 Result MenuFrontend::draw_custom(std::string& error) {
     if (screen_ == "dialog" || screen_ == "pause") {
         if (!backdrop_ && !live_pause_)
-            canvas_.sprite("Screens/Background.bmp", {0, 0, 640, 480});
+            canvas_.layout_sprite("Screens/Background.bmp", {0, 0, 640, 480}, UiLayout::cover);
         else
             canvas_.append(backdrop_);
     }
@@ -1599,6 +1599,7 @@ Result MenuFrontend::draw(std::string& error) {
             return result;
         }
     } else if (screen_ == "intro" || screen_ == "title" || screen_ == "info") {
+        canvas_.rectangle({0, 0, 640, 480}, {0, 0, 0, 1});
         canvas_.sprite(screen_ == "intro"  ? "Screens/Intro/Logo.bmp"
                        : screen_ == "info" ? "Screens/Info/Info.bmp"
                                            : "Screens/Title/Title.bmp",
@@ -1615,7 +1616,7 @@ Result MenuFrontend::draw(std::string& error) {
         if (result != Result::ok)
             return result;
     } else {
-        canvas_.sprite("Screens/Background.bmp", {0, 0, 640, 480});
+        canvas_.layout_sprite("Screens/Background.bmp", {0, 0, 640, 480}, UiLayout::cover);
         if (!title_.empty())
             canvas_.text(FrontendFont::title, 320, 10, title_, true, 1, 0xffffffff,
                          0xffffffff, FrontendVerticalAlign::top, 5);
@@ -1682,7 +1683,8 @@ Result MenuFrontend::draw(std::string& error) {
             if (screen_ == "title" || race_request_.mode == FrontendRaceMode::attract)
                 canvas_.rectangle({0, 0, 640, 480}, {0, 0, 0, opacity});
             else
-                canvas_.sprite("Screens/16Fade.bmp", {0, 0, 640, 480}, opacity);
+                canvas_.layout_sprite("Screens/16Fade.bmp", {0, 0, 640, 480}, UiLayout::fill,
+                                      opacity);
         }
     }
     if (preview_)

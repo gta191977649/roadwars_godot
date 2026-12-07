@@ -96,6 +96,7 @@ class TrackViewerController final {
     std::set<int> keys_;
     int selected_{}, selected_axis_{-1};
     int wheel_mode_{};
+    int narrow_panel_{};
     godot::Dictionary ui_positions_;
     std::uint64_t next_id_{1};
     float speed_{20}, sensitivity_{.12f};

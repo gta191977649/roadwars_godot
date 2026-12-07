@@ -8,6 +8,7 @@ run/main_scene="res://bootstrap.tscn"
 [display]
 window/size/viewport_width=960
 window/size/viewport_height=540
+window/size/resizable=true
 
 [rendering]
 renderer/rendering_method="forward_plus"

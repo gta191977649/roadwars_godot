@@ -26,7 +26,8 @@ func capture(name: String) -> void:
 func click(x: float, y: float) -> void:
     host.set_process(true)
     var event := InputEventMouseButton.new()
-    event.position = Vector2(x * root.size.x / 640, y * root.size.y / 480)
+    var scale: float = minf(root.size.x / 640.0, root.size.y / 480.0)
+    event.position = (Vector2(root.size) - Vector2(640, 480) * scale) / 2 + Vector2(x, y) * scale
     event.button_index = MOUSE_BUTTON_LEFT
     event.pressed = true
     root.push_input(event)

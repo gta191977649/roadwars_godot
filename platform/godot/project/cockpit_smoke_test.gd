@@ -44,7 +44,7 @@ func run_test():
     if "--cockpit-visual-only" in OS.get_cmdline_user_args():
         host.set_camera_view_for_test(3)
         if not await step(): return
-        for size in [Vector2i(960,720),Vector2i(1280,720),Vector2i(1280,800),Vector2i(1680,720),Vector2i(1920,540)]:
+        for size in [Vector2i(960,720),Vector2i(1280,720),Vector2i(1280,800),Vector2i(1680,720),Vector2i(1920,540),Vector2i(720,720),Vector2i(480,960),Vector2i(160,900)]:
             root.size = size
             await process_frame
             host.present_test_frame()
@@ -78,7 +78,7 @@ func run_test():
     if not require(host.get_competition_state().camera_view == 0 and host.get_competition_state().native_camera_mode == 0, "F1 native camera selection failed"): return
     host.set_camera_view_for_test(3)
     if not await step(): return
-    for size in [Vector2i(960,720),Vector2i(1280,720),Vector2i(1280,800),Vector2i(1680,720),Vector2i(1920,540)]:
+    for size in [Vector2i(960,720),Vector2i(1280,720),Vector2i(1280,800),Vector2i(1680,720),Vector2i(1920,540),Vector2i(720,720),Vector2i(480,960),Vector2i(160,900)]:
         root.size = size
         await process_frame
         host.present_test_frame()
@@ -105,7 +105,7 @@ func run_test():
         if not await pump(): return
     # Native race controls start collapsed; open the panel before operating Inspect.
     if host.get_race_debug_inspect_position(0).x <= 0:
-        var disclosure := Vector2(21,79)*float(host.get_debug_dpi_scale())
+        var disclosure: Vector2 = host.get_race_debug_disclosure_position()
         for pressed in [true,false]:
             var motion := InputEventMouseMotion.new()
             motion.position = disclosure

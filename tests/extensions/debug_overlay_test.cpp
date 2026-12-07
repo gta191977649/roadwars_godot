@@ -148,6 +148,23 @@ int main() {
         require(!ImGui::FindWindowByName("Enhanced Graphics")->Collapsed &&
                 !ImGui::FindWindowByName("Enhanced VFX")->Collapsed);
 
+        // A previously moved/open tool must remain reachable after any resize.
+        for (const auto size : {ImVec2(160, 900), ImVec2(900, 160), ImVec2(480, 960),
+                                ImVec2(1920, 540), ImVec2(1280, 720)}) {
+            ImGui::SetWindowPos("Enhanced Graphics", ImVec2(1700, 950));
+            for (int frame = 0; frame < 3; ++frame)
+                ui.frame(size.x, size.y, 1.0f / 60, 1, 3, true, &graphics);
+            for (const char* name : {"Console", "Race Debug", "AI States", "Render profile",
+                                     "Enhanced Graphics", "Enhanced VFX"}) {
+                const auto* window = ImGui::FindWindowByName(name);
+                if (!window || !window->Active)
+                    continue;
+                require(window->Pos.x >= 0 && window->Pos.y >= 0);
+                require(window->Pos.x + window->Size.x <= size.x + 1);
+                require(window->Pos.y + window->Size.y <= size.y + 1);
+            }
+        }
+
         ui.race_options().selected_ai = 0;
         ui.frame(960, 540, 1.0f / 60, 1, 3, false);
         require(ui.race_debug_line_count() == 3);
