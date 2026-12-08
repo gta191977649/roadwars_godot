@@ -5,6 +5,7 @@ var wheel_water := preload("res://wheel_water.gd").new()
 var shore_map: ImageTexture
 var shore_dirty := true
 var enabled := true
+var quality := 1
 var source: Camera3D
 var capture: SubViewport
 var mirror: Camera3D
@@ -75,7 +76,10 @@ func _process(_delta: float) -> void:
     if shore_dirty:
         bake_shoreline()
     var size_px := source.get_viewport().get_visible_rect().size
-    capture.size = Vector2i((size_px*.5).round()).max(Vector2i(2,2))
+    # The surface already blurs five reflection taps. Reserve half resolution
+    # for Cinematic; secondary views should leave room for 1440p combat effects.
+    var scale := .5 if quality >= 2 else .375 if quality == 1 else .25
+    capture.size = Vector2i((size_px*scale).round()).max(Vector2i(2,2))
     mirror.keep_aspect = source.keep_aspect
     mirror.set_perspective(source.fov,source.near,source.far)
     mirror.environment = source.environment

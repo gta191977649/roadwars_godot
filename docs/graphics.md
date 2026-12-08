@@ -227,6 +227,34 @@ single local light follows its glowing base. Weapon fire retains its own tapered
 Nitrous projects a continuous jet rearward from the original rear mount. A short
 cyan-white core grades into a turbulent blue edge. The boost timer drives ignition,
 flow and cutoff, and a small blue light reaches nearby surfaces.
+Forward+ Performance and Balanced put smoke, dust and soot into native FogVolumes.
+Their original positions, colours, fade, wind drift and expanding ellipsoids feed a
+shared lighting/integration grid instead of repeatedly shading overlapping transparent
+boxes. Only smoke-capable pools allocate these reusable nodes. Density remains local
+to authored puffs and ground mist; lights do not introduce fog. Smoke fades out before
+the existing 80-metre volume boundary. Balanced uses an 80x48 grid and Cinematic ground
+mist uses 96x64, with temporal reprojection at .75. Empty ground-bank cells skip noise.
+Cinematic and the unlit-particle diagnostic retain ray-marched smoke. Its sample budget
+adapts to projected size and optical density; a conservative bound rejects invisible
+rays before sampling noise. Very faint lobes use a clipped analytic density integral.
+Energy rings avoid unused smoke-noise fetches. Fire and nitrous retain their integration
+budgets and emission. Lamp-halo depth visibility is evaluated per vertex rather than
+repeated nine times per pixel. Balanced also uses the smallest filtered-shadow kernel,
+half-size low-cost SSAO, and 37.5% planar-water captures; Cinematic keeps 50% captures.
+These changes retain native main-view resolution and vehicle-highlight Bloom.
+`python scripts/profile_particles.py --label <name>` isolates direct ray-marched GPU
+slots and fog-grid costs. Use `--reuse-project` to retain a staged A/B binary.
+`python scripts/profile_2k120.py --label <name>` captures native 2560x1440 Balanced
+six-car combat, GPU/frame p99 and 1% lows, using a pinned Release DLL and silent audio.
+It feeds actual elapsed time into the existing 60 Hz clock, and defaults to a 120 FPS
+render cap and a thirty-second measurement. `--fps-limit 0 --enforce` checks strict
+uncapped 120 FPS headroom; ordinary reports retain misses for inspection.
+The user selected native 2K with occasional sub-120 frames, rather than reduced rendering scale.
+The shared volumetric grid runs only while authored ground mist or visible local smoke
+needs it, avoiding integration of an empty grid on clear tracks. Headlamps can illuminate
+emitted smoke on clear tracks without adding fog or mandatory light beams.
+Compatibility keeps fragment-stage corona depth tests because its scene depth sampler
+is unavailable in vertex shaders; Forward+ uses the cheaper per-vertex test.
 Headlamps and transient combat lights illuminate the particles. Asphalt,
 aggregate and the Frozen Valley ice road use separate roughness responses across compacted and loose ground. On Forward+, Frozen Valley has deeper blue-grey mist in the valley floor and Dark Forest
 has shallow, patchy mist in its low ground. The remaining ten tracks use distance haze alone.
@@ -540,10 +568,39 @@ the BMW, Camaro, Maser, Mustang and Trans Am; existing glass/lens/matte coverage
 at intersections. Painted and coated utility bumpers retain their authored finish.
 No source geometry, normals, UVs or liveries are edited.
 
+Vehicle PBR uses a shared structural library under `vehicle_structures`, generated
+by `scripts/vehicle_structure_pbr.py`. Twelve material variants cover gloss/satin
+enamel, cast/polished alloy, frame/exposed/coated steel, rubber, matte trim, smoked
+glass, lamp glass and scorched surfaces. Normal and ORM-plus-clearcoat atlases are
+shared by all twelve chassis and all liveries. Existing coverage masks select the
+structure, including exposed damage versus soot; paint remains dielectric while
+rims and bare steel use conductive highlights. Chassis surfaces use the shared
+`Chasis.bmp` identity. Window/grille coverage supplies a separate panel normal atlas.
+Original dark cutouts on metal wheel/chassis surfaces supply restrained recess
+normals, preserving the different wheel designs instead of inventing new holes.
+Black vehicle glass stays opaque, but receives its smooth PBR variant and existing
+sky/local-light reflection. No screen-space reflection pass is restored.
+
+The material-authoring constraint is the original worn industrial art style. The
+original low-resolution colour art, logos, painted wear and liveries remain the
+visual foundation. New normal detail follows existing structures rather than
+embossing text or adding unrelated panel lines; paint micro-relief is much weaker
+than metal relief. Existing low-energy paint sky response prevents broad whitening.
+
+Paint has a smooth direct-light clearcoat lobe so structural normal detail does
+not break up the roof/shoulder highlight that feeds soft Bloom. Garage paint uses
+the same explicit light evaluation as race paint, with a restrained 1.22 highlight
+gain and .17 coat roughness. Race gain/coat width follow authored sun energy and
+cloud coverage; light colour, attenuation, native shadows, roof cover and City
+Assault's zero directional specular remain authoritative. Sky/probe clearcoat is
+excluded from enamel independently of this direct lobe. Real lights produce the
+highlights, with no emissive overlay. Existing Bloom quality controls and authored
+scene/track thresholds, intensity and spread still apply.
+
 Enhanced enamel uses a pigmented base (roughness .30) and a separate dielectric
 clearcoat (.72 strength, .18 roughness). In races, the captured direct-light
 clearcoat remains active, but enamel excludes its separate sky-IBL coat. Its base
-sky-specular response is attenuated by 96-99.8%, strongest at grazing angles, to
+sky-specular response is attenuated by 94-99.6%, strongest at grazing angles, to
 retain the livery colour instead of bleaching body edges. Trim and exposed damage
 metal retain their environment response. Deep black glazing is an opaque next
 pass over the same mesh, writing scene depth and admitting no background. The
@@ -578,8 +635,8 @@ the accent enabled/disabled and checks that rubber pixels remain unchanged.
 
 Vehicle reflections reuse Godot's existing sky/environment cubemap, derived from
 its authored sky texture. No vehicle screen-colour/depth pass, ray march or extra
-reflection render remains. Glass receives only 1.5-6% of its native sky response;
-paint receives .2-4%, with the lowest response at grazing angles. Native direct
+reflection render remains. Glass receives 5-18% of its native sky response;
+paint receives .4-6%, with the lowest response at grazing angles. Native direct
 sun/local-light highlights remain separate. Opaque black glass still blocks road
 and interior backgrounds. Both Vulkan and OpenGL use this same low-cost policy.
 The former screen-reflection shader and material passes have been removed.
@@ -605,6 +662,33 @@ Vehicle front coronas use twice the previous intensity, a 25% larger source radi
 and a slightly broader white core/halo. Train lights retain their previous settings.
 No independent beam geometry is added. The controlled headlight probe grows from
 24 to 52 lit pixels while retaining foreground depth occlusion and rear-view attenuation.
+
+Garage vehicle equipment is displayed inactive: force-field, lightning, weapon-flash
+and smoke surfaces are omitted while the mounted weapon geometry stays visible.
+This is confined to frontend vehicle uploads; race effect handling is unchanged.
+Paint-store bottles have explicit container/liquid material roles. Their clear
+container blends after the fill without writing depth and never uses opaque smoked
+vehicle glazing. Dense lacquer keeps each product's authored colour, adds a coloured
+metallic sheen and restrained clearcoat highlights, and remains visible through the
+container. Original geometry, UVs and six paint-selection colours are preserved.
+Weapon/spray-gun, engine and armour UV sheets now have five authored normal/ORM
+pairs under `showroom_finishes`. ORM stores occlusion, roughness and metalness;
+the normal maps retain brushed, ribbed and recessed detail without changing meshes.
+Steel barrels and receiver hardware, coated housings, labels and rubber grips have
+separate responses. These maps are generated by `scripts/showroom_weapon_pbr.py`
+from authored UV regions and procedural detail, without sampling original albedo.
+Plate bevels, rivets and muzzle-bore rings add macro relief around the existing
+artwork's holes. Sampling follows the original bottom-up texture convention and
+converts the green-up OpenGL normals into that UV frame. No holes are cut into or
+added to source meshes; original silhouettes and colour artwork are retained.
+Only Enhanced Garage/store equipment uses them. The existing sky/probe and lights
+provide their reflections; no screen-space trace or extra reflection render is added.
+Liquid alpha varies from .76 to .92 with viewing angle to keep dense colour with
+some transmission; glass uses a much lighter .055-.255 edge-weighted coverage.
+Both layers avoid transparent depth writes, with glass drawn after the fill.
+`showroom_material_test.gd` checks all six colours and container layering on Vulkan
+and OpenGL; the original-asset frontend scene test covers equipped Missile Jammer
+models without force-field surfaces across the vehicle roster.
 
 ## Original frontend presentation (2026-10-24)
 

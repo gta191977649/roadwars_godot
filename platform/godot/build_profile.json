@@ -17,6 +17,7 @@
     "ImageTexture",
     "MeshInstance3D",
     "GPUParticles3D",
+    "FogVolume",
     "WorldEnvironment",
     "Environment",
     "Sky",

@@ -61,6 +61,25 @@ bool GodotScenePresentation::vfx_active() const {
            godot::RenderingServer::get_singleton()->get_current_rendering_method() == "forward_plus";
 }
 
+bool GodotScenePresentation::uses_froxel_smoke() const {
+    return vfx_active() && classic_.lit_particles && classic_.particle_light > .001f &&
+           race_quality_.shadows < 2;
+}
+
+bool GodotScenePresentation::has_visible_smoke() const {
+    return particles_visible_ && std::any_of(particle_systems_.begin(), particle_systems_.end(),
+        [](const auto& entry) { return !entry.second.reserved && entry.second.smoke_visible; });
+}
+
+void GodotScenePresentation::sync_smoke_environment() {
+    if (environment_.is_null()) return;
+    const bool mist = classic_.atmosphere && classic_.height_fog &&
+                      classic_.mist_depth > 0 && classic_.height_density > 0;
+    const bool enabled = vfx_active() && (mist || (uses_froxel_smoke() && has_visible_smoke()));
+    if (environment_->is_volumetric_fog_enabled() != enabled)
+        environment_->set_volumetric_fog_enabled(enabled);
+}
+
 void GodotScenePresentation::configure_particle_material(ParticleResources& pool) {
     const bool volume = uses_particle_volumes() && pool.enhanced_draw.is_valid();
     auto& mat = pool.draw_material;
@@ -74,7 +93,23 @@ void GodotScenePresentation::configure_particle_material(ParticleResources& pool
     }
     mat->set_shader_parameter("original_texture", pool.atlas);
     mat->set_shader_parameter("atlas_v", pool.lower_atlas ? godot::Vector2(.609f, 1.f) : godot::Vector2(.218f, .609f));
+    const bool froxels = volume && pool.smoke_capable && uses_froxel_smoke();
+    if (froxels) prepare_smoke_volumes(pool);
+    for (auto& puff : pool.smoke) {
+        if (!froxels) {
+            puff.node->set_visible(false);
+            puff.visible = false;
+            pool.smoke_visible = false;
+        }
+        puff.material->set_shader_parameter("density_noise", weather_noise_);
+    }
+    const auto& latest = pool.uploads[pool.next_upload ^ 1];
+    if (froxels && latest.positions.size() == pool.capacity)
+        update_smoke_volumes(pool, latest.positions.ptr(), latest.colors.ptr(), latest.data.ptr(),
+            latest.triangles_ab.is_empty() ? nullptr : latest.triangles_ab.ptr(),
+            latest.triangles_c.is_empty() ? nullptr : latest.triangles_c.ptr());
     if (!volume) return;
+    mat->set_shader_parameter("froxel_smoke", froxels);
     const float wind = classic_.wind_angle * .01745329252f;
     mat->set_shader_parameter("plume_wind", godot::Vector2(std::cos(wind), std::sin(wind)) *
         std::min(classic_.wind_speed, 4.f));
@@ -95,7 +130,7 @@ void GodotScenePresentation::load_classic_profile() {
     constexpr int distances[]{35, 90, 160}, resolutions[]{1024, 2048, 4096};
     classic_.shadow_distance = distances[race_quality_.shadows];
     classic_.shadow_resolution = resolutions[race_quality_.shadows];
-    classic_.ao_quality = race_quality_.shadows;
+    classic_.ao_quality = race_quality_.shadows == 2 ? 2 : 0;
     classic_.occlusion = race_quality_.shadows > 0;
     classic_.distance_fog = classic_.height_fog = race_quality_.fog > 0;
     classic_.shafts = race_quality_.shafts > 0;
@@ -204,6 +239,9 @@ void GodotScenePresentation::bind_track_cover(const godot::Ref<godot::ShaderMate
     }
 }
 void GodotScenePresentation::configure_cloud_shadow(const godot::Ref<godot::ShaderMaterial>& mat) const {
+    const auto garage = mat->get_shader_parameter("vehicle_paint_garage");
+    if (garage.get_type() == godot::Variant::BOOL)
+        configure_vehicle_paint_lighting(mat, static_cast<bool>(garage));
     configure_clouds(mat);
     bind_track_cover(mat);
     bind_interior(mat);
@@ -390,7 +428,13 @@ void GodotScenePresentation::update_classic_environment() {
     light_->set_param(Light3D::PARAM_SHADOW_BIAS,.10f);
     light_->set_param(Light3D::PARAM_SHADOW_NORMAL_BIAS,1.20f);
     godot::RenderingServer::get_singleton()->directional_shadow_atlas_set_size(g.shadow_resolution,false);
-    godot::RenderingServer::get_singleton()->directional_soft_shadow_filter_set_quality(g.shadow_softness == 0 ? godot::RenderingServer::SHADOW_QUALITY_HARD : godot::RenderingServer::SHADOW_QUALITY_SOFT_LOW);
+    godot::RenderingServer::get_singleton()->directional_soft_shadow_filter_set_quality(
+        g.shadow_softness == 0 ? godot::RenderingServer::SHADOW_QUALITY_HARD
+        : race_quality_.shadows == 2 ? godot::RenderingServer::SHADOW_QUALITY_SOFT_LOW
+                                    : godot::RenderingServer::SHADOW_QUALITY_SOFT_VERY_LOW);
+    godot::RenderingServer::get_singleton()->positional_soft_shadow_filter_set_quality(
+        race_quality_.local_lights == 2 ? godot::RenderingServer::SHADOW_QUALITY_SOFT_LOW
+                                      : godot::RenderingServer::SHADOW_QUALITY_SOFT_VERY_LOW);
     environment_->set_ambient_source(indirect && g.ambient ? Environment::AMBIENT_SOURCE_SKY : Environment::AMBIENT_SOURCE_DISABLED);
     environment_->set_ambient_light_color(colour(g.ambient_colour));
     environment_->set_ambient_light_sky_contribution(.70f);
@@ -423,14 +467,21 @@ void GodotScenePresentation::update_classic_environment() {
         environment_->set_ssao_intensity(g.ao_intensity);
         environment_->set_ssao_direct_light_affect(.08f);
         godot::RenderingServer::get_singleton()->environment_set_ssao_quality(static_cast<godot::RenderingServer::EnvironmentSSAOQuality>(g.ao_quality),true,.5f,2,35,90);
-        // Only weather volumes contribute extinction. A lamp illuminates the
-        // existing medium and cannot introduce additional density as cars overlap.
-        environment_->set_volumetric_fog_enabled(volume);
+        // Weather and smoke share one lighting/integration grid. Lamps illuminate
+        // existing density and cannot add extra fog when several cars overlap.
+        // Ground mist is low-frequency and temporally filtered. Match its froxel
+        // budget to atmosphere quality instead of the engine's 160x64 default.
+        godot::RenderingServer::get_singleton()->environment_set_volumetric_fog_volume_size(
+            race_quality_.fog >= 2 ? 96 : uses_froxel_smoke() ? 80 : 64,
+            race_quality_.fog >= 2 ? 64 : 48);
+        environment_->set_volumetric_fog_enabled(volume || (uses_froxel_smoke() && has_visible_smoke()));
         environment_->set_volumetric_fog_length(80.f);
         environment_->set_volumetric_fog_density(0.f);
         environment_->set_volumetric_fog_anisotropy(.22f);
         environment_->set_volumetric_fog_albedo(colour(g.fog_colour));
         environment_->set_volumetric_fog_sky_affect(.05f);
+        environment_->set_volumetric_fog_ambient_inject(uses_froxel_smoke() ? .35f : 0.f);
+        environment_->set_volumetric_fog_temporal_reprojection_amount(.75f);
     }
     RS::DebugDraw draw = RS::DEBUG_DRAW_DISABLED;
     if (g.view == 2) draw = RS::DEBUG_DRAW_UNSHADED;
@@ -472,6 +523,7 @@ void GodotScenePresentation::update_classic_environment() {
         settings["mist_depth"] = g.mist_depth;
         settings["mist_colour"] = colour(g.fog_colour);
         settings["mist_noise"] = weather_noise_;
+        settings["froxel_smoke"] = uses_froxel_smoke();
         settings["fog_density"] = g.distance_fog ? g.fog_density : 0.f;
         settings["active"] = classic_active() && g.vfx && g.view == 0;
         settings["fire_budget"] = wants_effect_lights() ? (race_quality_.shadows == 2 ? 8 : 4) : 0;

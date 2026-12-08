@@ -4,10 +4,12 @@ import json
 import hashlib
 import os
 import platform
+import re
 from pathlib import Path
 import shutil
 import subprocess
 import sys
+import tempfile
 from local_config import ROOT, load_config
 from godot_engine_patch import patch_digest
 from build import build_lock, build_target
@@ -67,6 +69,30 @@ def package_outputs(directory, executable, library):
     if not all((directory / name).is_file() for name in (executable, library)):
         return None
     return {name: digest(directory / name) for name in (executable, library)}
+
+
+def archive_export_residue(directory, executable, library):
+    """Preserve known interrupted-export files outside the distributable directory."""
+    directory = directory.resolve()
+    if directory.parent != (ROOT / 'bin').resolve() or directory.name not in {'Debug', 'Release'}:
+        raise ValueError('Unsafe package output directory: ' + str(directory))
+    temporary_executable = Path(executable).with_suffix('.tmp').name
+    temporary_library = re.compile(re.escape(library) + r'~RF[0-9a-f]+\.TMP', re.IGNORECASE)
+    residue = [path for path in directory.iterdir()
+               if not path.is_symlink() and path.is_file() and
+               (path.name == temporary_executable or temporary_library.fullmatch(path.name))]
+    if not residue:
+        return
+    archive_root = ROOT / 'build/package-residue'
+    archive_root.mkdir(parents=True, exist_ok=True)
+    archive = Path(tempfile.mkdtemp(prefix=directory.name + '-', dir=archive_root))
+    for path in residue:
+        try:
+            path.rename(archive / path.name)
+        except PermissionError as error:
+            raise ValueError('Export temporary file is in use; close the running game and retry: ' +
+                             str(path)) from error
+    print('Archived interrupted export files to ' + str(archive), flush=True)
 
 
 def sync_stage(stage, files, digests):
@@ -143,13 +169,15 @@ def main(argv=None):
         source = ROOT / 'platform/godot/project'
         files = {name: source / name for name in (
             'project.godot', 'bootstrap.tscn', 'graphics_backend_probe.gd', 'weather_lights.gd',
-            'train_lighting.gd',
+            'train_lighting.gd', 'smoke_volume.gdshader',
             'tunnel_water_surface.gd',
             'solar_rays.gd',
             'station_skylight.gd', 'station_skylight.gdshader',
             'water_mirror.gd', 'wheel_water.gd', 'wheel_spray.gdshader', 'corona.gdshader', 'ground_layers.png',
             'ground_layers.png.import', 'vehicle_finishes.png', 'vehicle_finishes.png.import')}
         for folder, suffixes in [('material_lab', ('.png', '.png.import', '.gd', '.cfg')),
+                                 ('showroom_finishes', ('.png', '.png.import')),
+                                 ('vehicle_structures', ('.png', '.png.import', '.json')),
                                  ('garage_room', ('.png', '.png.import', '.gd', '.gdshader'))]:
             for asset in (source / folder).iterdir():
                 if asset.is_file() and asset.name.endswith(suffixes):
@@ -173,6 +201,7 @@ def main(argv=None):
         digests = {name: digest(value) for name, value in files.items()}
         stamp = stage.parent / (stage.name + '.json')
         if sys.platform == 'win32':
+            archive_export_residue(destination, executable, library)
             editor = Path(shutil.which(godot) or godot).resolve()
             inputs = dict(files=digests, template=digest(template_path), editor=str(editor),
                           editor_version=editor_version, exporter=digest(Path(__file__)))
@@ -191,9 +220,12 @@ def main(argv=None):
         if not (destination / executable).exists():
             raise ValueError('Export did not produce ' + executable)
         if sys.platform == 'win32':
+            archive_export_residue(destination, executable, library)
             outputs = package_outputs(destination, executable, library)
             if not outputs:
-                raise ValueError('Incomplete Windows package: ' + str(destination))
+                found = ', '.join(sorted(path.name for path in destination.iterdir()))
+                raise ValueError('Incomplete Windows package: ' + str(destination) +
+                                 f'; expected {executable} and {library}; found: {found}')
             stamp.write_text(json.dumps(dict(inputs=inputs, outputs=outputs)))
         print('Standalone ' + args.config + ' package:', destination, flush=True)
     return 0

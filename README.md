@@ -59,6 +59,10 @@ python scripts/build.py --run --debug
 
 Debug is the default build configuration. `--debug` enables runtime tools and uses the configured game directory. For a Release build, run `python scripts/build.py --release`.
 
+On Windows, close the running game before rebuilding its executable. Known temporary
+files left by an interrupted Godot export are preserved under `build/package-residue`
+automatically; they no longer cause a complete package to fail validation.
+
 Start a race directly:
 
 ```powershell

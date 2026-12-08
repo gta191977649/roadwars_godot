@@ -50,6 +50,11 @@ uniform float station_frost = 1.0;
 #endif
 uniform vec4 tint : source_color = vec4(1.0);
 uniform vec4 original_vertex_override = vec4(0.0, 0.0, 0.0, -1.0);
+#ifdef RW_SHOWROOM_METAL
+uniform sampler2D showroom_normal_map : repeat_enable, filter_linear_mipmap_anisotropic;
+uniform sampler2D showroom_orm_map : repeat_enable, filter_linear_mipmap_anisotropic;
+uniform float showroom_detail_strength = .8;
+#endif
 #ifdef RW_TREE_SHADER
 // Host-authored foliage response; the original atlas and vertex colours stay intact.
 global uniform float foliage_seconds;
@@ -175,12 +180,26 @@ vec3 reorient_detail(vec3 base, vec3 detail) {
 #endif
 #ifdef RW_VEHICLE_FINISH
 #include "vehicle_finish.gdshaderinc"
+#include "vehicle_structure.gdshaderinc"
+vec3 vehicle_recess_detail(vec2 uv) {
+    vec2 texel = 1.0/vec2(textureSize(diffuse_map,0));
+    vec2 dx = dFdx(uv), dy = dFdy(uv);
+    vec3 luma = vec3(.2126,.7152,.0722);
+    float left = smoothstep(.008,.09,dot(textureGrad(diffuse_map,uv-vec2(texel.x,0),dx,dy).rgb,luma));
+    float right = smoothstep(.008,.09,dot(textureGrad(diffuse_map,uv+vec2(texel.x,0),dx,dy).rgb,luma));
+    float top = smoothstep(.008,.09,dot(textureGrad(diffuse_map,uv-vec2(0,texel.y),dx,dy).rgb,luma));
+    float bottom = smoothstep(.008,.09,dot(textureGrad(diffuse_map,uv+vec2(0,texel.y),dx,dy).rgb,luma));
+    float fade = 1.0-smoothstep(.8,2.5,length(fwidth(uv)/texel));
+    return normalize(vec3(vec2(left-right,bottom-top)*.5*fade,1.0));
+}
 #endif
 #ifdef RW_VEHICLE_FINISH
 varying float finish_f0;
 varying float finish_coat;
 varying float finish_coat_roughness;
 varying float finish_metallic;
+varying float finish_paint;
+varying vec3 finish_coat_normal;
 #endif
 #ifdef RW_WHEEL_ATLAS
 uniform float wheel_shine_strength : hint_range(0.0, .3) = .14;
@@ -437,6 +456,9 @@ void fragment() {
     if (color.a <= 0.0) discard;
 #endif
     ALBEDO = color.rgb;
+#ifdef RW_VEHICLE_FINISH
+    finish_coat_normal = NORMAL;
+#endif
 #ifdef RW_ENHANCED
 #ifndef RW_GARAGE
     shelter=roof_cover(world_position);
@@ -513,6 +535,7 @@ void fragment() {
 #ifdef RW_PAINT
     // Pigmented base below a smooth dielectric clearcoat, without changing the livery.
     float paint_environment = 1.0;
+    finish_coat_normal = NORMAL;
     ROUGHNESS = .30;
     SPECULAR = .46;
     CLEARCOAT = .72;
@@ -536,7 +559,37 @@ void fragment() {
     SPECULAR = mix(SPECULAR,.45,wear);
     CLEARCOAT *= 1.0-wear;
     paint_environment = enamel*(1.0-wear);
+    if (vehicle_structure_enabled) {
+        float kind = wear>.5 ? (damage_finish.y>.5 ? 5.0 : 11.0)
+            : (masks.a>.5 ? 3.0 : (masks.b>.5 ? 7.0 : (masks.g>.5 ? 10.0 : 0.0)));
+        vec2 art = vec2(UV.x,-UV.y);
+        vec2 detail_uv = art*(kind==0.0 ? 24.0 : 12.0);
+        vec4 structure = vehicle_structure_finish(detail_uv,kind);
+        ROUGHNESS = structure.g;
+        METALLIC = structure.b;
+        CLEARCOAT = structure.a;
+        AO = structure.r;
+        NORMAL = vehicle_apply_normal(NORMAL,VERTEX,detail_uv,
+            vehicle_structure_detail(detail_uv,kind),vehicle_structure_strength);
+        // Window/gasket and grille boundaries define structural recesses, never decals.
+        NORMAL = vehicle_apply_normal(NORMAL,VERTEX,art,vehicle_panel_detail(UV),
+            vehicle_structure_strength*.85);
+    }
 #endif
+#endif
+#ifdef RW_VEHICLE_FRAME
+    if (vehicle_structure_enabled) {
+        vec2 detail_uv = vec2(UV.x,-UV.y)*12.0;
+        vec4 structure = vehicle_structure_finish(detail_uv,4.0);
+        ROUGHNESS = structure.g;
+        METALLIC = structure.b;
+        SPECULAR = .45;
+        AO = structure.r;
+        NORMAL = vehicle_apply_normal(NORMAL,VERTEX,detail_uv,
+            vehicle_structure_detail(detail_uv,4.0),vehicle_structure_strength);
+        NORMAL = vehicle_apply_normal(NORMAL,VERTEX,UV,vehicle_recess_detail(UV),
+            vehicle_structure_strength*.7);
+    }
 #endif
 #ifdef RW_TIRE
     ROUGHNESS = .89;
@@ -557,6 +610,19 @@ void fragment() {
     ROUGHNESS = mix(.84,mix(.32,.18,lip),rim);
     SPECULAR = mix(.19,.50,rim);
     METALLIC = .94*rim;
+    if (vehicle_structure_enabled) {
+        float kind = rim>.5 ? (lip>.5 ? 3.0 : 2.0) : 6.0;
+        vec2 detail_uv = vec2(UV.x,-UV.y)*24.0;
+        vec4 structure = vehicle_structure_finish(detail_uv,kind);
+        ROUGHNESS = structure.g;
+        METALLIC = structure.b;
+        AO = structure.r;
+        NORMAL = vehicle_apply_normal(NORMAL,VERTEX,detail_uv,
+            vehicle_structure_detail(detail_uv,kind),vehicle_structure_strength);
+        if (rim>.5)
+            NORMAL = vehicle_apply_normal(NORMAL,VERTEX,UV,vehicle_recess_detail(UV),
+                vehicle_structure_strength*.65);
+    }
     // An analytic rubber tread slope in the wheel's UV frame. Fade the relief
     // before it becomes subpixel. Wheel UVs remain attached to the spinning mesh.
     float tread = smoothstep(179.0,182.0,wheel_px.y);
@@ -592,16 +658,68 @@ void fragment() {
     ROUGHNESS=.27;
     SPECULAR=.44;
 #endif
+#ifdef RW_PAINT_LIQUID
+    // Dense pigmented lacquer: original product colour drives both body and sheen.
+    float pigment_peak = max(max(ALBEDO.r,ALBEDO.g),ALBEDO.b);
+    float pigment_value = mix(.012,.45,smoothstep(.012,.15,pigment_peak));
+    ALBEDO *= pigment_value/max(pigment_peak,.001);
+    ROUGHNESS = .19;
+    SPECULAR = .45;
+    METALLIC = .32;
+    CLEARCOAT = .35;
+    CLEARCOAT_ROUGHNESS = .16;
+    EMISSION += ALBEDO*.10;
+    float liquid_edge = pow(1.0-clamp(dot(NORMAL,VIEW),0.0,1.0),2.0);
+    color.a = .76+.16*liquid_edge;
+#endif
+#ifdef RW_PAINT_BOTTLE
+    // A clear container, not smoked vehicle glazing; leave the coloured fill visible.
+    float bottle_edge = pow(1.0-clamp(dot(NORMAL,VIEW),0.0,1.0),3.0);
+    ALBEDO = vec3(.10,.13,.15);
+    ROUGHNESS = .14;
+    SPECULAR = .45;
+    METALLIC = 0.0;
+    color.a *= .055+.20*bottle_edge;
+#endif
+#ifdef RW_SHOWROOM_METAL
+    // UV-aligned OpenGL normals and linear ORM separate steel, coating and grips.
+    vec2 showroom_uv = vec2(UV.x,-UV.y);
+    vec3 detail = texture(showroom_normal_map,showroom_uv).rgb*2.0-1.0;
+    vec3 finish = texture(showroom_orm_map,showroom_uv).rgb;
+    vec3 dpdx = dFdx(VERTEX), dpdy = dFdy(VERTEX);
+    vec2 duvdx = dFdx(showroom_uv), duvdy = dFdy(showroom_uv);
+    vec3 tangent = cross(dpdy,NORMAL)*duvdx.x + cross(NORMAL,dpdx)*duvdy.x;
+    vec3 bitangent = cross(dpdy,NORMAL)*duvdx.y + cross(NORMAL,dpdx)*duvdy.y;
+    float scale = inversesqrt(max(max(dot(tangent,tangent),dot(bitangent,bitangent)),1e-12));
+    NORMAL = normalize(NORMAL*max(detail.z,.1) + showroom_detail_strength*scale*
+        (tangent*detail.x-bitangent*detail.y));
+    ROUGHNESS = finish.g;
+    METALLIC = finish.b;
+    SPECULAR = .5;
+    AO = finish.r;
+    AO_LIGHT_AFFECT = .2;
+    CLEARCOAT = .08*(1.0-METALLIC)*(1.0-smoothstep(.6,.75,ROUGHNESS));
+    CLEARCOAT_ROUGHNESS = .28;
+#endif
 #ifdef RW_VEHICLE_FINISH
     finish_f0 = .16*SPECULAR*SPECULAR;
     finish_metallic = METALLIC;
+    finish_paint = 0.0;
     finish_coat = 0.0;
     finish_coat_roughness = .18;
 #ifdef RW_PAINT
+    finish_paint = paint_environment;
     finish_coat = CLEARCOAT;
-    finish_coat_roughness = CLEARCOAT_ROUGHNESS;
+    finish_coat_roughness = mix(CLEARCOAT_ROUGHNESS,vehicle_paint_coat_roughness,paint_environment);
+#ifdef RW_GARAGE
+    // Direct fixture highlights use the captured coat; diffuse sky stays subdued.
+    CLEARCOAT *= 1.0-paint_environment;
+    float garage_edge = pow(1.0-clamp(dot(NORMAL,VIEW),0.0,1.0),3.0);
+    RADIANCE = vec4(vec3(0.0),paint_environment*mix(.94,.996,garage_edge));
+#endif
 #endif
 #ifdef RW_WHEEL_ATLAS
+    finish_coat_normal = NORMAL;
     finish_coat = CLEARCOAT;
     finish_coat_roughness = CLEARCOAT_ROUGHNESS;
 #endif
@@ -614,7 +732,7 @@ void fragment() {
     // Trim and exposed damage metal retain their own environment response.
     CLEARCOAT *= 1.0-paint_environment;
     float paint_edge = pow(1.0-clamp(dot(NORMAL,VIEW),0.0,1.0),3.0);
-    float sky_rejection = paint_environment*mix(.96,.998,paint_edge);
+    float sky_rejection = paint_environment*mix(.94,.996,paint_edge);
     RADIANCE.a = mix(RADIANCE.a,1.0,sky_rejection);
 #endif
 #endif
@@ -947,14 +1065,18 @@ void fragment() {
 #endif
 }
 
-#ifdef RW_TRACK_LIGHT
+#ifdef RW_SURFACE_LIGHT
 void light() {
     float n_l=max(dot(NORMAL,LIGHT),0.0);
-    float visibility=LIGHT_IS_DIRECTIONAL ? (1.0-shelter)*cloud_light : 1.0;
+    float visibility=1.0;
+#ifdef RW_TRACK_LIGHT
+    visibility=LIGHT_IS_DIRECTIONAL ? (1.0-shelter)*cloud_light : 1.0;
+#endif
     vec3 incident=LIGHT_COLOR*ATTENUATION*visibility;
     vec3 specular_incident=incident;
 #ifdef RW_VEHICLE_FINISH
     if (LIGHT_IS_DIRECTIONAL) specular_incident*=vehicle_directional_specular;
+    specular_incident*=mix(1.0,vehicle_paint_highlight_gain,finish_paint);
 #endif
     vec3 h=normalize(VIEW+LIGHT);
     float n_h=max(dot(NORMAL,h),0.0), n_v=max(dot(NORMAL,VIEW),.001);
@@ -987,8 +1109,10 @@ void light() {
 #ifdef RW_VEHICLE_FINISH
     float coat=finish_coat*mix(.04,1.0,grazing);
     float coat_a2=max(pow(finish_coat_roughness,4.0),.0004);
-    float coat_d=n_h*n_h*(coat_a2-1.0)+1.0;
-    SPECULAR_LIGHT+=specular_incident*(n_l*SPECULAR_AMOUNT*coat*coat_a2/(PI*coat_d*coat_d*max(4.0*l_h*l_h,.001)));
+    float coat_n_h=max(dot(normalize(mix(NORMAL,finish_coat_normal,finish_paint)),h),0.0);
+    float coat_n_l=max(dot(normalize(mix(NORMAL,finish_coat_normal,finish_paint)),LIGHT),0.0);
+    float coat_d=coat_n_h*coat_n_h*(coat_a2-1.0)+1.0;
+    SPECULAR_LIGHT+=specular_incident*(coat_n_l*SPECULAR_AMOUNT*coat*coat_a2/(PI*coat_d*coat_d*max(4.0*l_h*l_h,.001)));
     incident*=1.0-coat;
     specular_incident*=1.0-coat;
 #endif

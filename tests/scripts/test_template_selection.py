@@ -65,6 +65,35 @@ class TemplateSelectionTests(unittest.TestCase):
 
 
 class PackageCacheTests(unittest.TestCase):
+    def test_export_residue_is_archived_without_hiding_incomplete_packages(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            directory = root / 'bin/Debug'
+            directory.mkdir(parents=True)
+            executable, library = 'RoadWars-RE.exe', 'roadwars_godot.dll'
+            (directory / executable).write_bytes(b'host')
+            (directory / library).write_bytes(b'extension')
+            residue = {library + '~RF1df4b45a.TMP': b'previous extension',
+                       'RoadWars-RE.tmp': b'interrupted host'}
+            for name, content in residue.items():
+                (directory / name).write_bytes(content)
+            self.assertIsNone(package.package_outputs(directory, executable, library))
+            with patch.object(package, 'ROOT', root):
+                package.archive_export_residue(directory, executable, library)
+            self.assertEqual(set(package.package_outputs(directory, executable, library)),
+                             {executable, library})
+            archive, = (root / 'build/package-residue').iterdir()
+            self.assertEqual({p.name: p.read_bytes() for p in archive.iterdir()}, residue)
+            # User files are not silently removed, and missing outputs remain failures.
+            (directory / 'notes.TMP').write_bytes(b'user data')
+            with patch.object(package, 'ROOT', root):
+                package.archive_export_residue(directory, executable, library)
+            self.assertTrue((directory / 'notes.TMP').is_file())
+            self.assertIsNone(package.package_outputs(directory, executable, library))
+            (directory / 'notes.TMP').unlink()
+            (directory / library).unlink()
+            self.assertIsNone(package.package_outputs(directory, executable, library))
+
     def test_incremental_stage_prunes_removed_resources_and_keeps_import_cache(self):
         with tempfile.TemporaryDirectory() as temporary:
             stage = Path(temporary).resolve()

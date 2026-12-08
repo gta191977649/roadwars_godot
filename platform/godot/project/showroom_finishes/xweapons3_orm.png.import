@@ -1,0 +1,10 @@
+[remap]
+importer="texture"
+type="CompressedTexture2D"
+
+[params]
+compress/mode=3
+compress/normal_map=2
+mipmaps/generate=true
+process/fix_alpha_border=false
+detect_3d/compress_to=0

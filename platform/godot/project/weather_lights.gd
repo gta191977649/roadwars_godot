@@ -55,21 +55,25 @@ uniform float bank_depth;
 uniform vec3 mist_colour : source_color;
 void fog() {
     vec3 p = WORLD_POSITION;
-    vec2 drift = vec2(0.16,0.08)*(trackview_clock ? trackview_seconds : TIME);
-    vec2 field = (p.xz-drift+vec2(0.3,-0.2)*p.y)/256.0;
-    float bank = textureLod(noise_map,field*0.085,0.0).r;
-    float detail = textureLod(noise_map,field*0.24+0.39,0.0).r;
-    float top = base_height + bank_depth * mix(.35,1.0,bank);
-    float height = 1.0-smoothstep(base_height,top,p.y);
-    float air = 1.0;
-    vec2 uv = (p.xz-cover_bounds.xy)*cover_bounds.zw;
-    if (has_cover && all(greaterThanEqual(uv,vec2(0.0))) && all(lessThan(uv,vec2(1.0)))) {
-        vec3 span = textureLod(cover_map,uv,0.0).rgb;
-        air -= span.b*smoothstep(span.r-1.5,span.r-.1,p.y)*(1.0-smoothstep(span.g-.35,span.g+.05,p.y));
-    }
-    float edge = smoothstep(0.0,3.0,-SDF);
-    DENSITY = density*height*air*edge*smoothstep(0.23,0.81,bank*0.75+detail*0.25);
+    DENSITY = 0.0;
     ALBEDO = mist_colour;
+    // Empty froxels above the bank need no noise or cover-map fetches.
+    if (density > 0.0 && p.y < base_height + bank_depth) {
+        vec2 drift = vec2(0.16,0.08)*(trackview_clock ? trackview_seconds : TIME);
+        vec2 field = (p.xz-drift+vec2(0.3,-0.2)*p.y)/256.0;
+        float bank = textureLod(noise_map,field*0.085,0.0).r;
+        float detail = textureLod(noise_map,field*0.24+0.39,0.0).r;
+        float top = base_height + bank_depth * mix(.35,1.0,bank);
+        float height = 1.0-smoothstep(base_height,top,p.y);
+        float air = 1.0;
+        vec2 uv = (p.xz-cover_bounds.xy)*cover_bounds.zw;
+        if (has_cover && all(greaterThanEqual(uv,vec2(0.0))) && all(lessThan(uv,vec2(1.0)))) {
+            vec3 span = textureLod(cover_map,uv,0.0).rgb;
+            air -= span.b*smoothstep(span.r-1.5,span.r-.1,p.y)*(1.0-smoothstep(span.g-.35,span.g+.05,p.y));
+        }
+        float edge = smoothstep(0.0,3.0,-SDF);
+        DENSITY = density*height*air*edge*smoothstep(0.23,0.81,bank*0.75+detail*0.25);
+    }
 }"""
     mist_material.shader = layer
 
@@ -217,7 +221,10 @@ func configure(settings: Dictionary, light: DirectionalLight3D, shaft: MeshInsta
         spot.hide()
         spots.append(spot)
     for spot in spots:
-        spot.light_volumetric_fog_energy = 20.0 * settings.beam_density if settings.mist_density > 0 else 0.0
+        # Clear tracks still scatter headlights through emitted smoke. The grid
+        # has zero global density, so a lamp never creates an independent beam.
+        spot.light_volumetric_fog_energy = (20.0 * settings.beam_density if settings.mist_density > 0
+            else 1.0 if settings.get("froxel_smoke",false) else 0.0)
     _process(1.0/60.0)
 
 func _process(delta: float):

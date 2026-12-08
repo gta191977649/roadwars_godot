@@ -2,6 +2,7 @@ extends SceneTree
 
 var host
 var output := ""
+var shared_structures := {}
 
 func _initialize() -> void:
     call_deferred("run")
@@ -68,6 +69,16 @@ func audit() -> Vector2:
             var material := node.get_active_material(surface) as ShaderMaterial
             if not material: continue
             var code: String = material.shader.code
+            var structure_normal: Texture2D
+            if "vec4 masks = vehicle_body_finish(UV);" in code or "vec3 tread_slope" in code:
+                var normal=material.get_shader_parameter("vehicle_structure_normal") as Texture2D
+                var orm=material.get_shader_parameter("vehicle_structure_orm") as Texture2D
+                structure_normal=normal
+                if not check(material.get_shader_parameter("vehicle_structure_enabled")
+                    and normal!=null and orm!=null and normal.get_size()==Vector2(1024,768)
+                    and orm.get_size()==Vector2(1024,768),"Shared structural PBR maps missing"):
+                    return Vector2(-1,-1)
+                shared_structures[normal.get_instance_id()]=true
             if "vec4 masks = vehicle_body_finish(UV);" in code:
                 var texture := material.get_shader_parameter("vehicle_finishes") as Texture2D
                 if not check(texture != null and texture.get_width() == 1024
@@ -76,12 +87,15 @@ func audit() -> Vector2:
                 var tile: Vector2 = material.get_shader_parameter("finish_tile")
                 tiles[tile] = true
                 var reflection := material.next_pass as ShaderMaterial
-                if not check(reflection != null and "Smoked black glazing" in reflection.shader.code,
+                if not check(reflection != null and "uniform bool whole_glass" in reflection.shader.code,
                         "Missing smoked-glass pass"): return Vector2(-1,-1)
                 if not check("depth_draw_opaque" in reflection.shader.code and "ALPHA =" not in reflection.shader.code,
                         "Vehicle glazing must block the road behind it"): return Vector2(-1,-1)
                 if not check(reflection.get_shader_parameter("finish_tile") == tile,
                         "Glass coverage disagrees with opaque body"): return Vector2(-1,-1)
+                if not check(reflection.get_shader_parameter("vehicle_structure_enabled")
+                    and reflection.get_shader_parameter("vehicle_structure_normal")==structure_normal,
+                    "Opaque glass did not share the structural material library"): return Vector2(-1,-1)
                 reflection=reflection.next_pass as ShaderMaterial
                 if not check(reflection == null, "Vehicle still has a screen-reflection pass"):
                     return Vector2(-1,-1)
@@ -115,6 +129,7 @@ func run() -> void:
         visited[tile]=true
         print("VEHICLE_FINISH chassis=",index," tile=",tile)
     if not check(visited.size() == 12, "Roster did not cover twelve chassis layouts"): return
+    if not check(shared_structures.size()==1,"Chassis duplicated the shared PBR library"): return
     if not await check_repaints(): return
     root.remove_child(host)
     if not check(host.get_live_rids() == 0, "Vehicle finishes retained render resources"): return

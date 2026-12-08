@@ -87,9 +87,10 @@ def main():
                 assets, backend, False)
             probe = base / (driver + '-probe.txt')
             log = base / (driver + '-probe.log')
-            result = subprocess.run([str(binary), '--log-file', str(log), '--quit-after', '120',
+            result = subprocess.run([str(binary), '--audio-driver', 'Dummy', '--log-file', str(log), '--quit-after', '120',
                 *backend, '--position', '-10000,-10000', '--resolution', '64x64',
-                '--script', 'res://graphics_backend_probe.gd', '--', '--graphics-probe-output=' + str(probe)],
+                '--script', 'res://graphics_backend_probe.gd', '--', '--graphics-probe-output=' + str(probe),
+                '--require-resource=res://smoke_volume.gdshader'],
                 cwd=base, capture_output=True, timeout=60)
             output = log.read_text(encoding='utf-8', errors='replace') if log.exists() else ''
             if (result.returncode or 'ERROR:' in output or not probe.is_file() or

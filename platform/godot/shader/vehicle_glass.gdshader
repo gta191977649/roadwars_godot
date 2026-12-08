@@ -2,6 +2,7 @@ shader_type spatial;
 render_mode depth_draw_opaque, cull_disabled, diffuse_burley, specular_schlick_ggx;
 
 #include "vehicle_finish.gdshaderinc"
+#include "vehicle_structure.gdshaderinc"
 #include "track_cover.gdshaderinc"
 #include "station_daylight.gdshaderinc"
 #include "cloud_layers.gdshaderinc"
@@ -37,8 +38,14 @@ void fragment() {
     ROUGHNESS = .13;
     SPECULAR = .50;
     METALLIC = 0.0;
+    if (vehicle_structure_enabled) {
+        vec2 detail_uv = vec2(UV.x,-UV.y)*16.0;
+        ROUGHNESS = vehicle_structure_finish(detail_uv,8.0).g;
+        NORMAL = vehicle_apply_normal(NORMAL,VERTEX,detail_uv,
+            vehicle_structure_detail(detail_uv,8.0),vehicle_structure_strength*.4);
+    }
     float glass_edge = pow(1.0-clamp(dot(NORMAL,VIEW),0.0,1.0),3.0);
-    float sky_rejection = mix(.94,.985,glass_edge);
+    float sky_rejection = mix(.82,.95,glass_edge);
     RADIANCE = vec4(vec3(0.0),sky_rejection);
     shelter = 0.0;
     if (vehicle_track_glass) {

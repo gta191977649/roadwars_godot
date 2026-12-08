@@ -39,6 +39,7 @@ struct MaterialHandle {
     std::uint64_t value{};
 };
 enum class AlphaMode { opaque, cutout, blend, additive };
+enum class ShowroomMaterial { original, paint_liquid, paint_bottle };
 struct MaterialSettings {
     std::array<float, 4> color{1, 1, 1, 1};
     AlphaMode alpha_mode{AlphaMode::opaque};
@@ -48,6 +49,7 @@ struct MaterialSettings {
     TextureHandle undamaged_paint;
     std::string texture_name;
     bool vehicle_paint{}, garage_material{};
+    ShowroomMaterial showroom{ShowroomMaterial::original};
 };
 // Explicit host adaptation, separate from the original configuration/resource names.
 struct ChromeMappingOptions {

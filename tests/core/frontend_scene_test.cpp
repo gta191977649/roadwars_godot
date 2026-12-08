@@ -96,6 +96,10 @@ int main(int argc, char** argv) {
                 return 1;
             }
             assert(scene.advance(.1) == Result::ok);
+            for (const auto& [id, mesh] : renderer.meshes) {
+                const auto& settings = renderer.materials.at(mesh.material.value).settings;
+                assert(!ResourceStore::canonical(settings.texture_name).ends_with("/XXFIELD.BMP"));
+            }
             const auto armed_meshes = renderer.meshes.size();
             const auto armed_instances = renderer.entities.size();
             // A side weapon remains equipped but stowed throughout Garage display.
@@ -214,6 +218,20 @@ int main(int argc, char** argv) {
                             std::cerr << base << '/' << name << '/' << label << ": " << error
                                       << '\n';
                             return 1;
+                        }
+                        if (variant == 6 && available != 0) {
+                            bool liquid{}, bottle{};
+                            for (const auto& [id, entity] : renderer.entities) {
+                                if (!entity.visible) continue;
+                                const auto& mesh = renderer.meshes.at(entity.mesh.value);
+                                const auto& settings = renderer.materials.at(mesh.material.value).settings;
+                                liquid |= settings.showroom == ShowroomMaterial::paint_liquid;
+                                if (settings.showroom == ShowroomMaterial::paint_bottle) {
+                                    bottle = true;
+                                    assert(!settings.depth_write && settings.alpha_mode == AlphaMode::blend);
+                                }
+                            }
+                            assert(liquid && bottle);
                         }
                         if (item == 0 && quality == 0) {
                             const auto config_path = base + "/" + name +

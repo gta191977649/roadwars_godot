@@ -329,10 +329,17 @@ Result GodotFrontendScene::read_mesh(const std::string& path, MeshObject& output
 
 MaterialHandle GodotFrontendScene::material(const MeshPart& part, const std::string& base,
                                        std::uint32_t flags, bool chrome) {
+    const auto showroom = store_ && store_variant_ == 6 && base == "Cars/Shared/Textures"
+        ? (part.texture.empty() && part.color[3] > 0 && part.color[3] < 1
+               ? ShowroomMaterial::paint_liquid
+           : ResourceStore::canonical(part.texture) == "XXGLASS.BMP"
+               ? ShowroomMaterial::paint_bottle : ShowroomMaterial::original)
+        : ShowroomMaterial::original;
     const bool mutable_paint =
         !damage_texture_path_.empty() &&
         ResourceStore::canonical(base + "/" + part.texture) == damage_texture_path_;
     auto key = ResourceStore::canonical(base + "/" + part.texture) + ":" + std::to_string(flags);
+    key += ":showroom=" + std::to_string(static_cast<int>(showroom));
     if (mutable_paint)
         key += ":mutable=" + std::to_string(damage_texture_.value);
     key += ":chrome=" + std::to_string(chrome ? chrome_texture_.value : 0);
@@ -389,6 +396,7 @@ MaterialHandle GodotFrontendScene::material(const MeshPart& part, const std::str
     if (!mutable_paint)
         textures_.push_back(texture);
     MaterialSettings settings;
+    settings.showroom = showroom;
     settings.garage_material = !victory_ && !vehicle_preview_;
     settings.texture_name = base + "/" + part.texture;
     settings.vehicle_paint = mutable_paint || (base.starts_with("Cars/") && base.find("/Paint/") != std::string::npos);
@@ -411,6 +419,10 @@ MaterialHandle GodotFrontendScene::material(const MeshPart& part, const std::str
         settings.alpha_mode = AlphaMode::blend;
     else if (transparency == TextureTransparency::color_key)
         settings.alpha_mode = AlphaMode::cutout;
+    if (showroom != ShowroomMaterial::original) {
+        settings.alpha_mode = AlphaMode::blend;
+        settings.depth_write = false;
+    }
     const auto handle = state_.define_material(texture, settings);
     if (!handle.value)
         throw std::runtime_error("Frontend scene material upload failed");
@@ -443,6 +455,14 @@ void GodotFrontendScene::upload(const MeshObject& object, const std::string& bas
         const auto& part = object.parts[part_index];
         if (part.indices.empty())
             continue;
+        if (vehicle >= 0) {
+            const auto texture = ResourceStore::canonical(part.texture);
+            // Frontend equipment is inactive: keep the weapon, omit its combat FX surfaces.
+            if (texture == "XXFIELD.BMP" || texture == "16LITNG.BMP" ||
+                texture == "XXWEAPONEFFECTS.BMP" || texture == "16WEAPONEFFECTS.BMP" ||
+                texture == "XXSMKSCN.BMP")
+                continue;
+        }
         std::vector<std::array<float, 2>> uv;
         for (const auto coordinate : part.uv)
             uv.push_back({coordinate.x, coordinate.y});

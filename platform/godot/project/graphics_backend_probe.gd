@@ -4,6 +4,13 @@ func _initialize() -> void:
     call_deferred("probe")
 
 func probe() -> void:
+    for argument in OS.get_cmdline_user_args():
+        if argument.begins_with("--require-resource="):
+            var resource := argument.trim_prefix("--require-resource=")
+            if not ResourceLoader.exists(resource):
+                push_error("Missing packaged rendering resource: "+resource)
+                quit(1)
+                return
     var scene := Node3D.new()
     root.add_child(scene)
     var camera := Camera3D.new()

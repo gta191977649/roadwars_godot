@@ -1,0 +1,98 @@
+[
+  {
+    "index": 0,
+    "name": "gloss_enamel",
+    "roughness": 0.3,
+    "metallic": 0.0,
+    "clearcoat": 0.72,
+    "shared_by": "all vehicle chassis and liveries"
+  },
+  {
+    "index": 1,
+    "name": "satin_enamel",
+    "roughness": 0.43,
+    "metallic": 0.0,
+    "clearcoat": 0.28,
+    "shared_by": "all vehicle chassis and liveries"
+  },
+  {
+    "index": 2,
+    "name": "cast_alloy",
+    "roughness": 0.32,
+    "metallic": 0.94,
+    "clearcoat": 0.0,
+    "shared_by": "all vehicle chassis and liveries"
+  },
+  {
+    "index": 3,
+    "name": "polished_alloy",
+    "roughness": 0.19,
+    "metallic": 0.96,
+    "clearcoat": 0.0,
+    "shared_by": "all vehicle chassis and liveries"
+  },
+  {
+    "index": 4,
+    "name": "frame_steel",
+    "roughness": 0.58,
+    "metallic": 0.78,
+    "clearcoat": 0.0,
+    "shared_by": "all vehicle chassis and liveries"
+  },
+  {
+    "index": 5,
+    "name": "exposed_steel",
+    "roughness": 0.46,
+    "metallic": 0.82,
+    "clearcoat": 0.0,
+    "shared_by": "all vehicle chassis and liveries"
+  },
+  {
+    "index": 6,
+    "name": "tire_rubber",
+    "roughness": 0.84,
+    "metallic": 0.0,
+    "clearcoat": 0.0,
+    "shared_by": "all vehicle chassis and liveries"
+  },
+  {
+    "index": 7,
+    "name": "matte_trim",
+    "roughness": 0.81,
+    "metallic": 0.0,
+    "clearcoat": 0.0,
+    "shared_by": "all vehicle chassis and liveries"
+  },
+  {
+    "index": 8,
+    "name": "smoked_glass",
+    "roughness": 0.13,
+    "metallic": 0.0,
+    "clearcoat": 0.0,
+    "shared_by": "all vehicle chassis and liveries"
+  },
+  {
+    "index": 9,
+    "name": "coated_steel",
+    "roughness": 0.55,
+    "metallic": 0.05,
+    "clearcoat": 0.12,
+    "shared_by": "all vehicle chassis and liveries"
+  },
+  {
+    "index": 10,
+    "name": "lamp_glass",
+    "roughness": 0.24,
+    "metallic": 0.0,
+    "clearcoat": 0.0,
+    "shared_by": "all vehicle chassis and liveries"
+  },
+  {
+    "index": 11,
+    "name": "scorched_surface",
+    "roughness": 0.78,
+    "metallic": 0.0,
+    "clearcoat": 0.0,
+    "shared_by": "all vehicle chassis and liveries"
+  }
+]

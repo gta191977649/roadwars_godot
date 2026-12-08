@@ -13,10 +13,13 @@ def main():
     parser.add_argument('--driver', choices=('vulkan', 'opengl3'), default='vulkan')
     parser.add_argument('--roster', action='store_true', help='Render all twelve chassis')
     parser.add_argument('--headlights-only', action='store_true', help='Run only garage/race headlight checks')
+    parser.add_argument('--showroom-only', action='store_true', help='Check Garage equipment and six paint liquids')
+    parser.add_argument('--paint-bloom-only', action='store_true', help='Check real-light paint highlights and Bloom per scene')
     args = parser.parse_args()
-    destination = ROOT / 'build/vehicle-material-validation' / args.driver
+    variant = args.driver + ('-paint-bloom' if args.paint_bloom_only else '-showroom' if args.showroom_only else '')
+    destination = ROOT / 'build/vehicle-material-validation' / variant
     project = stage_project(ROOT / 'platform/godot/project', destination / 'project',
-                            'RoadWars Vehicle Material Validation ' + args.driver)
+                            'RoadWars Vehicle Material Validation ' + variant)
     imported = ROOT / 'platform/godot/project/.godot/imported'
     if imported.is_dir():
         shutil.copytree(imported, project / '.godot/imported', dirs_exist_ok=True)
@@ -50,6 +53,16 @@ def main():
             raise RuntimeError(label + ' failed: ' + log[-4000:])
         print(label + ': ' + marker, flush=True)
 
+    if args.paint_bloom_only:
+        run('garage-paint-bloom','vehicle_paint_bloom_test.gd',[], 'ROADWARS_PAINT_BLOOM_OK')
+        for track in ['Venom Beach','City Assault','Underground','Jackknife']:
+            run(track.lower().replace(' ','-')+'-paint-bloom','vehicle_paint_bloom_test.gd',
+                ['--race','--race-track='+track,'--race-vehicle=Animal','--race-ai=2','--race-seed=31'],
+                'ROADWARS_PAINT_BLOOM_OK')
+        return
+    if args.showroom_only:
+        run('showroom-material', 'showroom_material_test.gd', [], 'ROADWARS_SHOWROOM_MATERIAL_OK')
+        return
     if args.roster and not args.headlights_only:
         run('roster', 'vehicle_finish_test.gd', [], 'ROADWARS_VEHICLE_FINISH_OK')
     if not args.headlights_only:

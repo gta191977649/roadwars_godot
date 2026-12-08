@@ -11,6 +11,7 @@ uniform int volume_steps = 9;
 uniform float contact_fade = 0.35;
 uniform float scatter_strength = 1.0;
 uniform float particle_range = 170.0;
+uniform bool froxel_smoke = false;
 #include "track_cover.gdshaderinc"
 
 varying flat vec3 center;
@@ -34,6 +35,12 @@ float noise3(vec3 p) {
     vec2 uv = (cell.xz + vec2(37.0,17.0)*cell.y + f.xz + 0.5) / 256.0;
     return mix(textureLod(density_noise, uv, 0.0).r,
                textureLod(density_noise, uv + vec2(37.0,17.0)/256.0, 0.0).r, f.y);
+}
+
+// Primitive of the radial quartic density, in normalized chord coordinates.
+float smoke_integral(float u) {
+    float u2 = u*u;
+    return u*(1.0-u2*(2.0/3.0-u2/5.0));
 }
 
 void vertex() {
@@ -99,7 +106,7 @@ void vertex() {
     shelter = size > 0.0 ? roof_cover(center) : 0.0;
     mat3 axes = mat3(axis_x,cross(axis_z,axis_x),axis_z);
     VERTEX = (transpose(axes)*(center-MODEL_MATRIX[3].xyz) + VERTEX*radius)/vec3(1.0,1.0,stretch);
-    if (size <= 0.0 || life <= 0.0 || range_fade == 0.0) VERTEX = vec3(0.0);
+    if (size <= 0.0 || life <= 0.0 || range_fade == 0.0 || (froxel_smoke && aerosol)) VERTEX = vec3(0.0);
 }
 
 // Cross-sections of three unequal flame sheets. Erosion opens gaps between
@@ -161,10 +168,28 @@ void fragment() {
     leave = min(leave,obstacle);
     if (entry >= leave) discard;
 
+    bool aerosol = medium == 1 || medium == 2 || medium == 6 || medium == 9;
+    float age = 1.0-life;
+    // Expansion dilutes optical depth, even where several old puffs overlap.
+    float opacity = range_fade*(aerosol ? life*life/(1.0+2.6*age) : life);
+    if (medium == 9) opacity = range_fade*smoothstep(.07,.28,age)*life*life*1.36;
+    if (medium == 8) opacity *= smoothstep(0.0,.40,life);
+    if (medium == 4) opacity *= .86;
+    float sample_opacity = opacity;
+    float extinction = aerosol ? (medium == 2 ? 1.65 : medium == 6 ? .90 : 1.18) : 2.9;
+    // Density is bounded by one for aerosols. Reject only rays whose maximum
+    // possible alpha cannot survive the existing output cutoff.
+    if (aerosol && (leave-entry)*extinction*opacity/max(radius.x,.001) < .003) discard;
+    float projected_pixels = PROJECTION_MATRIX[1][1]*max(radius.x,max(radius.y,radius.z))*VIEWPORT_SIZE.y /
+                             max(distance(eye,center),.001);
     int steps = medium == 0 ? 1 : (medium == 8 || medium == 4) ? max(12,volume_steps) : volume_steps;
     // Clip the sample count as well as the ray. A grazing or obstructed puff
     // needs fewer samples to retain the same spacing as a full diameter.
-    if (medium == 1 || medium == 2 || medium == 6 || medium == 9) {
+    if (aerosol) {
+        // Thin old smoke and small projected lobes need fewer integration
+        // samples. Keep the full budget for dense close smoke; fire is unchanged.
+        float optical_budget = mix(.20,1.0,smoothstep(.04,.60,sample_opacity));
+        steps = max(2,int(ceil(min(float(steps)*optical_budget,max(2.0,projected_pixels/18.0)))));
         float diameter_fraction = clamp((leave-entry)*sqrt(a)*0.5,0.0,1.0);
         steps = max(1,int(ceil(float(steps)*diameter_fraction)));
     }
@@ -173,15 +198,32 @@ void fragment() {
     float weighted_depth = 0.0;
     float heat = 0.0;
     vec3 scatter_normal = vec3(0.0);
-    bool aerosol = medium == 1 || medium == 2 || medium == 6 || medium == 9;
-    float age = 1.0-life;
-    // Expansion dilutes optical depth, even where several old puffs overlap.
-    float opacity = range_fade*(aerosol ? life*life/(1.0+2.6*age) : life);
-    if (medium == 9) opacity = range_fade*smoothstep(.07,.28,age)*life*life*1.36;
-    if (medium == 8) opacity *= smoothstep(0.0,.40,life);
-    if (medium == 4) opacity *= .86;
     vec3 origin = center*.52;
-    float extinction = aerosol ? (medium == 2 ? 1.65 : medium == 6 ? .90 : 1.18) : 2.9;
+    if (aerosol && (sample_opacity < .015 || (volume_steps <= 9 && projected_pixels > 128.0))) {
+        // At the end of the fade the fine eddies are subpixel in contrast, even
+        // when the bounding box fills the screen. Integrate a smooth soft lobe
+        // exactly over the depth-clipped chord instead of ray marching noise.
+        float u0 = clamp((entry-closest)/half_length,-1.0,1.0);
+        float u1 = clamp((leave-closest)/half_length,-1.0,1.0);
+        float column = (smoke_integral(u1)-smoke_integral(u0))*chord*chord*half_length*1.12;
+        float midpoint = (entry+leave)*.5;
+        if (sample_opacity >= .015) {
+            // Large nearby lobes dominate overdraw. Keep their organic density
+            // field, but evaluate its projected column once rather than marching
+            // the same screen region up to nine times. Cinematic retains the march.
+            vec3 q = perpendicular+(midpoint-closest)*rd;
+            vec3 flow = q*1.55+origin+vec3(.36,-1.25,.18)*age;
+            float eddies = noise3(flow)*.66+noise3(flow*2.42+3.1)*.34;
+            column *= .35+1.3*smoothstep(.15,.85,eddies);
+        }
+        if (contact_fade > 0.0)
+            column *= smoothstep(0.0,min(contact_fade,radius.y),obstacle-midpoint);
+        transmittance = exp(-column*extinction*opacity/max(radius.x,.001));
+        float scatter = 1.0-transmittance;
+        weighted_depth = midpoint*scatter;
+        heat = .5*scatter;
+        scatter_normal = (perpendicular+(midpoint-closest)*rd)/radius*scatter;
+    } else {
     for (int i=0; i<steps; i++) {
         float t = entry + (float(i)+0.5)*ds;
         vec3 q = perpendicular + (t-closest)*rd;
@@ -194,9 +236,13 @@ void fragment() {
             temperature = gas.y;
         } else if (medium == 8) {
             density = engine_density(q, age);
+        } else if (medium == 7) {
+            float radial = length(q);
+            density = smoothstep(.50,.79,radial)*(1.0-smoothstep(.80,1.0,radial));
         } else if (medium != 0) {
             vec3 flow = q*1.55 + origin + vec3(.36,-1.25,.18)*age;
-            float eddies = noise3(flow)*.66 + noise3(flow*2.42+3.1)*.34;
+            float detail = aerosol && sample_opacity < .02 ? .5 : noise3(flow*2.42+3.1);
+            float eddies = noise3(flow)*.66 + detail*.34;
             density = edge*smoothstep(.05,.80,edge+(eddies-.5)*1.75);
             if (medium == 3) {
                 float height = q.y*.5+.5;
@@ -206,8 +252,6 @@ void fragment() {
                 density *= (1.0-smoothstep(.26,1.0,tongue)) *
                     mix(1.0,smoothstep(.18,.64,torn+.20*edge),height);
 
-            } else if (medium == 7) {
-                density = smoothstep(.50,.79,length(q))*(1.0-smoothstep(.80,1.0,length(q)));
             }
         }
         if (contact_fade > 0.0)
@@ -218,6 +262,7 @@ void fragment() {
         scatter_normal += q/radius*scatter;
         transmittance -= scatter;
         if (transmittance < 0.025) break;
+    }
     }
     ALPHA = 1.0-transmittance;
     if (ALPHA < 0.003) discard;

@@ -80,6 +80,16 @@ int vehicle_finish_tile(const godot::String& path) {
     return match == names.end() ? -1 : static_cast<int>(match - names.begin());
 }
 
+constexpr std::array kShowroomSheets{"xweapons1", "xweapons2", "xweapons3", "xengine", "armor"};
+int showroom_sheet(const MaterialSettings& settings) {
+    if (!settings.garage_material || settings.showroom != ShowroomMaterial::original ||
+        !settings.texture_name.starts_with("Cars/"))
+        return -1;
+    const auto name = godot::String::utf8(settings.texture_name.c_str()).to_lower().get_file().get_basename();
+    const auto found = std::find(kShowroomSheets.begin(), kShowroomSheets.end(), name);
+    return found == kShowroomSheets.end() ? -1 : static_cast<int>(found-kShowroomSheets.begin());
+}
+
 // The showroom and parts counter use the same authored UV sheets. Restrict
 // the lookup to room assets so a car's headlamp and paint remain independent.
 bool garage_room(const godot::String& path) {
@@ -303,8 +313,22 @@ godot::Ref<godot::Shader> GodotScenePresentation::compiled_surface_shader(const 
     return shader;
 }
 
+void GodotScenePresentation::configure_vehicle_paint_lighting(
+    const godot::Ref<godot::ShaderMaterial>& surface, bool garage) const {
+    const float sun = classic_.sunlight && enhanced_track_ != "city assault"
+        ? std::clamp(classic_.sun_intensity / 2.5f, 0.f, 1.f) : 0.f;
+    const float cloud = classic_.clouds
+        ? std::clamp(classic_.cloud_cover * classic_.cloud_density, 0.f, 1.f) : 0.f;
+    surface->set_shader_parameter("vehicle_paint_garage", garage);
+    surface->set_shader_parameter("vehicle_paint_highlight_gain",
+        garage ? 1.22f : 1.05f + .15f * sun * (1.f - .5f * cloud));
+    surface->set_shader_parameter("vehicle_paint_coat_roughness",
+        garage ? .17f : .20f - .035f * sun);
+}
+
 void GodotScenePresentation::bind_vehicle_finish(const godot::Ref<godot::ShaderMaterial>& surface,
                                          const MaterialSettings& settings) {
+    configure_vehicle_paint_lighting(surface, settings.garage_material);
     const bool overcast = enhanced_track_ == "city assault" && !settings.garage_material;
     surface->set_shader_parameter("vehicle_directional_specular", overcast ? 0.f : 1.f);
     surface->set_shader_parameter("vehicle_damage_enabled", settings.undamaged_paint.value != 0);
@@ -312,6 +336,22 @@ void GodotScenePresentation::bind_vehicle_finish(const godot::Ref<godot::ShaderM
         surface->set_shader_parameter("vehicle_undamaged_paint",
                                       world_texture(settings.undamaged_paint));
     const auto tile = vehicle_finish_tile(godot::String::utf8(settings.texture_name.c_str()).to_lower());
+    const auto path = godot::String::utf8(settings.texture_name.c_str()).to_lower();
+    const auto name = path.get_file();
+    if (path.begins_with("cars/") && settings.showroom == ShowroomMaterial::original &&
+        (tile >= 0 || path.contains("/tires/") || name == "chasis.bmp" ||
+         name.contains("glass") || name.contains("windshield"))) {
+        if (vehicle_structure_normal_.is_null()) {
+            auto* loader = godot::ResourceLoader::get_singleton();
+            vehicle_structure_normal_ = loader->load("res://vehicle_structures/structure_normal.png");
+            vehicle_structure_orm_ = loader->load("res://vehicle_structures/structure_orm.png");
+            vehicle_panel_normal_ = loader->load("res://vehicle_structures/panel_normal.png");
+        }
+        surface->set_shader_parameter("vehicle_structure_enabled", true);
+        surface->set_shader_parameter("vehicle_structure_normal", vehicle_structure_normal_);
+        surface->set_shader_parameter("vehicle_structure_orm", vehicle_structure_orm_);
+        surface->set_shader_parameter("vehicle_panel_normal", vehicle_panel_normal_);
+    }
     if (tile >= 0) {
         if (vehicle_finishes_.is_null())
             vehicle_finishes_ = godot::ResourceLoader::get_singleton()->load("res://vehicle_finishes.png");
@@ -342,9 +382,23 @@ void GodotScenePresentation::bind_vehicle_finish(const godot::Ref<godot::ShaderM
         surface->set_shader_parameter("finish_metal_b", vector(kBumperMetal[tile][1]));
     }
 }
+void GodotScenePresentation::bind_showroom_finish(const godot::Ref<godot::ShaderMaterial>& surface,
+                                                const MaterialSettings& settings) {
+    const int index = showroom_sheet(settings);
+    if (index < 0) return;
+    const auto base = godot::String("res://showroom_finishes/") + kShowroomSheets[index];
+    if (showroom_normals_[index].is_null())
+        showroom_normals_[index] = godot::ResourceLoader::get_singleton()->load(base+godot::String("_normal.png"));
+    if (showroom_orm_[index].is_null())
+        showroom_orm_[index] = godot::ResourceLoader::get_singleton()->load(base+godot::String("_orm.png"));
+    surface->set_shader_parameter("showroom_normal_map", showroom_normals_[index]);
+    surface->set_shader_parameter("showroom_orm_map", showroom_orm_[index]);
+}
+
 void GodotScenePresentation::configure_vehicle_reflection(const godot::Ref<godot::ShaderMaterial>& surface,
                                                   const MaterialSettings& settings, bool enhanced) {
     if (!settings.texture_name.starts_with("Cars/")) return;
+    if (settings.showroom != ShowroomMaterial::original) return;
     if (!enhanced || !settings.depth_test || settings.billboard_y || settings.alpha_mode == AlphaMode::additive) {
         if (surface->get_next_pass().is_valid()) surface->set_next_pass({});
         return;
@@ -353,6 +407,7 @@ void GodotScenePresentation::configure_vehicle_reflection(const godot::Ref<godot
     const auto name = path.get_file();
     const int tile = vehicle_finish_tile(path);
     const bool glass = path.begins_with("cars/") &&
+                       settings.showroom == ShowroomMaterial::original &&
                        (name.contains("glass") || name.contains("windshield"));
     if (tile < 0 && !glass) return;
     if (surface->get_next_pass().is_valid()) return;
@@ -383,7 +438,10 @@ void GodotScenePresentation::configure_vehicle_reflection(const godot::Ref<godot
 
 void GodotScenePresentation::refresh_surface_shaders() {
     if (station_skylight_) station_skylight_->set("enabled", classic_active());
-    if (water_mirror_) water_mirror_->set("enabled",classic_active());
+    if (water_mirror_) {
+        water_mirror_->set("enabled",classic_active());
+        water_mirror_->set("quality",race_quality_.shadows);
+    }
     for (const auto& [id, node] : instances_)
         if (node->is_in_group("tunnel_wave_surfaces"))
             node->call("configure_water_surface", classic_active());
@@ -394,7 +452,10 @@ void GodotScenePresentation::refresh_surface_shaders() {
         const bool enhanced = classic_active() ||
             (surface_settings_.at(id).garage_material &&
              graphics_settings_.pipeline == GraphicsPipeline::enhanced);
-        if (enhanced) bind_vehicle_finish(surface, surface_settings_.at(id));
+        if (enhanced) {
+            bind_vehicle_finish(surface, surface_settings_.at(id));
+            bind_showroom_finish(surface, surface_settings_.at(id));
+        }
         configure_vehicle_reflection(surface, surface_settings_.at(id), enhanced);
     }
     for (const auto& [id, entry] : instance_color_materials_) {
@@ -710,6 +771,7 @@ InstanceHandle GodotScenePresentation::create_instance(MeshHandle mesh, godot::N
                     water_mirror_->set_script(godot::ResourceLoader::get_singleton()->load("res://water_mirror.gd"));
                     water_mirror_->call("initialize",camera_);
                     water_mirror_->set("enabled",classic_active());
+                    water_mirror_->set("quality",race_quality_.shadows);
                 }
                 water_mirror_->call("add_surface",node,materials_.at(part_material->second));
             }
@@ -1030,6 +1092,13 @@ void GodotScenePresentation::sync_preview_camera_lights() {
     const auto eye = camera_->get_global_position();
     update_ground_contacts(eye);
     if (active_interior_) position_interior_lamps(eye);
+    for (auto& [id, pool] : particle_systems_) {
+        const auto& latest = pool.uploads[pool.next_upload ^ 1];
+        if (!pool.smoke.empty() && latest.positions.size() == pool.capacity)
+            update_smoke_volumes(pool, latest.positions.ptr(), latest.colors.ptr(), latest.data.ptr(),
+                latest.triangles_ab.is_empty() ? nullptr : latest.triangles_ab.ptr(),
+                latest.triangles_c.is_empty() ? nullptr : latest.triangles_c.ptr());
+    }
 }
 void GodotScenePresentation::apply_camera(const Transform& transform, float fov) {
     if (classic_active() && !cover_prepared_ && sky_.is_valid() && !static_instances_.empty())
@@ -1396,12 +1465,17 @@ std::string GodotScenePresentation::surface_shader(const MaterialSettings& setti
     const bool world = settings.texture_name.starts_with("Tracks/") &&
                        settings.texture_name.find("/World/") != std::string::npos;
     const bool glass = path.begins_with("cars/") &&
+                       settings.showroom == ShowroomMaterial::original &&
                        (name.contains("glass") || name.contains("windshield"));
+    const bool paint_liquid = settings.showroom == ShowroomMaterial::paint_liquid;
+    const bool paint_bottle = settings.showroom == ShowroomMaterial::paint_bottle;
+    const bool frame = path.begins_with("cars/") && name == "chasis.bmp";
     const bool body_atlas = vehicle_finish_tile(path) >= 0;
     const bool wheel = path.begins_with("cars/") && path.contains("/tires/");
     const bool wheel_atlas = wheel && (name == "xwheels01.bmp" || name == "wheelsgar.bmp");
     const bool lens = path.begins_with("cars/") && (name == "brak.bmp" || name == "xxbrak.bmp");
-    const bool paint = body_atlas || (!wheel && !glass && !lens && (settings.vehicle_paint || settings.chrome_map.value));
+    const bool paint = body_atlas || (!wheel && !glass && !lens && !frame &&
+                                     (settings.vehicle_paint || settings.chrome_map.value));
     const bool room = settings.garage_material && garage_room(path);
     const bool results = graphics_settings_.pipeline == GraphicsPipeline::enhanced &&
                          path.begins_with("victorydefeat room/");
@@ -1415,7 +1489,8 @@ std::string GodotScenePresentation::surface_shader(const MaterialSettings& setti
            "RW_TUNNEL_HALO");
     const bool lit = enhanced && !exterior && settings.depth_test && settings.alpha_mode != AlphaMode::additive &&
                      (!settings.billboard_y || world) &&
-                     (settings.alpha_mode != AlphaMode::blend || world || room || paint || glass);
+                     (settings.alpha_mode != AlphaMode::blend || world || room || paint || glass ||
+                      paint_liquid || paint_bottle);
     if (lit && world && !settings.billboard_y && water_art(path)) {
         if (path != "tracks/jackknife/world/water.bmp") {
             define(name == "xxwatfall.bmp", "RW_CASCADE");
@@ -1439,6 +1514,7 @@ std::string GodotScenePresentation::surface_shader(const MaterialSettings& setti
     define(lit && room && name == "gfloor.bmp", "RW_ROOM_FLOOR");
     define(lit && room && name == "machinefront.bmp", "RW_DISPLAY_RECESS");
     define(lit && !settings.garage_material, "RW_TRACK_LIGHT");
+    define(lit && (!settings.garage_material || body_atlas), "RW_SURFACE_LIGHT");
     const bool station_glass = lit && path == "tracks/underground/world/statceil.bmp";
     define(station_glass, "RW_GLASS_ROOF");
     define(lit && (path.begins_with("cars/") || path == "tracks/underground/world/xtrain.bmp") &&
@@ -1480,8 +1556,12 @@ std::string GodotScenePresentation::surface_shader(const MaterialSettings& setti
     define(lit && wheel, "RW_TIRE");
     define(lit && wheel_atlas, "RW_WHEEL_ATLAS");
     define(lit && lens, "RW_LENS");
-    define(lit && (paint || wheel || lens || glass), "RW_VEHICLE_FINISH");
+    define(lit && (paint || wheel || lens || glass || frame), "RW_VEHICLE_FINISH");
+    define(lit && frame, "RW_VEHICLE_FRAME");
     define(lit && glass, "RW_GLASS");
+    define(lit && paint_liquid, "RW_PAINT_LIQUID");
+    define(lit && paint_bottle, "RW_PAINT_BOTTLE");
+    define(lit && showroom_sheet(settings) >= 0, "RW_SHOWROOM_METAL");
     define(lit && world && settings.billboard_y, "RW_LEAF");
     const auto foliage = foliage_kind(settings);
     const bool trees = lit && graphics_settings_.tree_shader && foliage != FoliageKind::none;
@@ -1529,8 +1609,12 @@ MaterialHandle GodotScenePresentation::create_material(TextureHandle texture,
     godot::Ref<godot::ShaderMaterial> surface;
     surface.instantiate();
     surface->set_shader(compiled_surface_shader(source_code));
-    if (enhanced)
+    if (settings.showroom == ShowroomMaterial::paint_bottle)
+        surface->set_render_priority(1);
+    if (enhanced) {
         bind_vehicle_finish(surface, settings);
+        bind_showroom_finish(surface, settings);
+    }
     if (enhanced && settings.garage_material) {
         const auto path = godot::String::utf8(settings.texture_name.c_str()).to_lower();
         const auto sheet = garage_sheet(path);
@@ -2117,6 +2201,7 @@ ParticleSystemHandle GodotScenePresentation::allocate_particles(std::uint32_t ca
     system.process_material.instantiate();
     system.atlas = texture->second;
     system.lower_atlas = tire || lower_atlas;
+    system.smoke_capable = tire;
     system.draw_material.instantiate();
     const auto count = std::to_string(capacity);
     const std::string process =
@@ -2210,6 +2295,108 @@ ParticleSystemHandle GodotScenePresentation::allocate_particles(std::uint32_t ca
     update_particles({id}, empty);
     return {id};
 }
+void GodotScenePresentation::prepare_smoke_volumes(ParticleResources& pool) {
+    if (!pool.smoke.empty()) return;
+    if (smoke_volume_shader_.is_null()) {
+        smoke_volume_shader_ = godot::ResourceLoader::get_singleton()->load(
+            "res://smoke_volume.gdshader", "Shader");
+        if (smoke_volume_shader_.is_null())
+            throw std::runtime_error("Missing native smoke fog shader");
+    }
+    pool.smoke.reserve(pool.capacity);
+    for (std::uint32_t i = 0; i < pool.capacity; ++i) {
+        ParticleResources::SmokeVolume puff;
+        puff.material.instantiate();
+        puff.material->set_shader(smoke_volume_shader_);
+        puff.material->set_shader_parameter("density_noise", weather_noise_);
+        puff.material->set_shader_parameter("puff_properties", godot::Vector4());
+        puff.node = memnew(godot::FogVolume);
+        puff.node->set_name(godot::String("SmokeFog_") + godot::String::num_uint64(i));
+        puff.node->set_shape(godot::RenderingServer::FOG_VOLUME_SHAPE_ELLIPSOID);
+        puff.node->set_size({.001f, .001f, .001f});
+        puff.node->set_material(puff.material);
+        puff.node->set_visible(false);
+        pool.node->add_child(puff.node);
+        pool.smoke.push_back(std::move(puff));
+        trace_resource(FrameResource::material);
+        trace_resource(FrameResource::instance);
+    }
+}
+
+void GodotScenePresentation::update_smoke_volumes(
+    ParticleResources& pool, const godot::Vector4* positions, const godot::Vector4* colors,
+    const godot::Vector4* data, const godot::Vector4* triangles_ab,
+    const godot::Vector4* triangles_c) {
+    if (pool.smoke.empty()) return;
+    const bool enabled = uses_froxel_smoke();
+    const auto eye = camera_->get_global_position();
+    const auto smooth = [](float x) { return x * x * (3.f - 2.f * x); };
+    const float angle = classic_.wind_angle * .01745329252f;
+    const godot::Vector3 wind(std::cos(angle) * std::min(classic_.wind_speed, 4.f), 0,
+                             std::sin(angle) * std::min(classic_.wind_speed, 4.f));
+    const float range = std::min(80.f, classic_.particle_range);
+    pool.smoke_visible = false;
+    for (std::size_t i = 0; i < pool.smoke.size(); ++i) {
+        auto& puff = pool.smoke[i];
+        int medium = static_cast<int>(data[i].w) / 2;
+        if (medium == 0 && pool.smoke_capable) medium = 1;
+        const bool aerosol = medium == 1 || medium == 2 || medium == 6 || medium == 9;
+        const float life = colors[i].w, age = 1.f - life;
+        float size = data[i].x;
+        bool visible = enabled && aerosol && life > .01f && size > 0;
+        if (visible) {
+            if (static_cast<int>(data[i].w) % 2 && triangles_ab && triangles_c) {
+                const auto& ab = triangles_ab[i];
+                const auto& c = triangles_c[i];
+                const float dx = std::max({ab.x, ab.z, c.x}) - std::min({ab.x, ab.z, c.x});
+                const float dy = std::max({ab.y, ab.w, c.y}) - std::min({ab.y, ab.w, c.y});
+                size = std::max(.04f, std::hypot(dx, dy) * .70f);
+            }
+            godot::Vector3 center(positions[i].x, positions[i].y, positions[i].z), radius;
+            if (medium == 9) {
+                radius = godot::Vector3(.26f, .30f, .30f).lerp({.79f, .74f, .88f}, age);
+                center += wind * (age * age * .28f);
+            } else {
+                const auto young = medium == 6 ? godot::Vector3(.28f, .12f, .28f)
+                                                : godot::Vector3(.25f, .20f, .25f);
+                const auto old = medium == 6 ? godot::Vector3(1.47f, .43f, 1.47f)
+                                 : medium == 2 ? godot::Vector3(.95f, 1.16f, .95f)
+                                               : godot::Vector3(1.20f, .88f, 1.20f);
+                radius = young.lerp(old, smooth(age));
+                center += wind * (age * age * .38f);
+                center.y += size * (medium == 6 ? .13f : medium == 2 ? .54f : .34f) * age;
+            }
+            radius *= size;
+            center.y += radius.y * .55f;
+            const float distance = center.distance_to(eye);
+            const float fade = 1.f - smooth(std::clamp((distance - range * .78f) /
+                                                       (range * .22f), 0.f, 1.f));
+            float opacity = fade * life * life / (1.f + 2.6f * age);
+            if (medium == 9)
+                opacity = fade * smooth(std::clamp((age - .07f) / .21f, 0.f, 1.f)) *
+                          life * life * 1.36f;
+            visible = opacity > .001f;
+            if (visible) {
+                const float extinction = medium == 2 ? 1.65f : medium == 6 ? .90f : 1.18f;
+                const float albedo = medium == 2 ? .51f : .76f;
+                puff.node->set_position(center);
+                puff.node->set_size(radius * 2.f);
+                puff.material->set_shader_parameter("puff_colour",
+                    godot::Vector3(std::max(colors[i].x, .018f), std::max(colors[i].y, .018f),
+                                   std::max(colors[i].z, .018f)) * albedo);
+                puff.material->set_shader_parameter("puff_properties",
+                    godot::Vector4(age, extinction * opacity / std::max(radius.x, .001f), medium, 0));
+            }
+        }
+        if (puff.visible != visible) {
+            puff.node->set_visible(visible);
+            puff.visible = visible;
+        }
+        pool.smoke_visible |= visible;
+    }
+    sync_smoke_environment();
+}
+
 Result GodotScenePresentation::update_particles(ParticleSystemHandle handle,
                                         std::span<const ParticleDrawState> particles) {
     const auto found = particle_systems_.find(handle.value);
@@ -2293,6 +2480,7 @@ Result GodotScenePresentation::update_particles(ParticleSystemHandle handle,
             triangles_c[i] = {p.triangle[2].x, p.triangle[2].y, 0, 0};
         }
     }
+    update_smoke_volumes(system, positions, colors, data, triangles_ab, triangles_c);
     system.node->set_visibility_aabb(
         has_bounds ? bounds : godot::AABB({0, 0, 0}, {.001f, .001f, .001f}));
     system.process_material->set_shader_parameter("slot_position", upload.positions);
@@ -2308,6 +2496,7 @@ void GodotScenePresentation::set_particles_visible(bool visible) {
     particles_visible_ = visible;
     for (const auto& [id, system] : particle_systems_)
         system.node->set_visible(visible && !system.reserved && system.has_active_particles);
+    sync_smoke_environment();
 }
 void GodotScenePresentation::destroy_particles(ParticleSystemHandle handle) {
     const auto found = particle_systems_.find(handle.value);
@@ -2316,6 +2505,7 @@ void GodotScenePresentation::destroy_particles(ParticleSystemHandle handle) {
     const auto& p = found->second;
     memdelete(p.node);
     particle_systems_.erase(found);
+    sync_smoke_environment();
 }
 void GodotScenePresentation::destroy_material(MaterialHandle material) {
     material_diffuse_.erase(material.value);

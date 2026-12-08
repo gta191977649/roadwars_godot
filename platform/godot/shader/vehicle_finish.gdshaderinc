@@ -1,10 +1,13 @@
 // Host-authored coverage in the unchanged, top-down 256-pixel vehicle artwork.
-// Shared by the lit surface and its screen-reflection pass.
+// Shared by the lit surface, structural PBR and opaque glazing.
 uniform sampler2D vehicle_finishes : filter_linear_mipmap_anisotropic, repeat_disable;
 uniform vec2 finish_tile = vec2(-1.0);
 uniform vec4 finish_metal_a = vec4(0.0);
 uniform vec4 finish_metal_b = vec4(0.0);
 uniform float vehicle_directional_specular = 1.0;
+uniform bool vehicle_paint_garage = false;
+uniform float vehicle_paint_highlight_gain = 1.0;
+uniform float vehicle_paint_coat_roughness = .18;
 uniform bool vehicle_damage_enabled = false;
 uniform sampler2D vehicle_undamaged_paint : source_color, filter_linear, repeat_enable;
 

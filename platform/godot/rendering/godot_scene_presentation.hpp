@@ -12,6 +12,7 @@
 #include <godot_cpp/classes/directional_light3d.hpp>
 #include <godot_cpp/classes/environment.hpp>
 #include <godot_cpp/classes/gpu_particles3d.hpp>
+#include <godot_cpp/classes/fog_volume.hpp>
 #include <godot_cpp/classes/image.hpp>
 #include <godot_cpp/classes/image_texture.hpp>
 #include <godot_cpp/classes/mesh_instance3d.hpp>
@@ -162,6 +163,9 @@ class GodotScenePresentation final {
     std::unordered_map<std::string, godot::Ref<godot::Shader>> race_shader_cache_;
     godot::Ref<godot::Shader> compiled_surface_shader(const std::string& source);
     void bind_vehicle_finish(const godot::Ref<godot::ShaderMaterial>&, const MaterialSettings&);
+    void configure_vehicle_paint_lighting(const godot::Ref<godot::ShaderMaterial>&, bool garage) const;
+    void bind_showroom_finish(const godot::Ref<godot::ShaderMaterial>&, const MaterialSettings&);
+    std::array<godot::Ref<godot::Texture2D>, 5> showroom_normals_, showroom_orm_;
     void configure_vehicle_reflection(const godot::Ref<godot::ShaderMaterial>&,
                                       const MaterialSettings&, bool enhanced);
     godot::Ref<godot::Shader> vehicle_glass_shader_;
@@ -173,6 +177,7 @@ class GodotScenePresentation final {
     godot::Ref<godot::ImageTexture> ridge_texture_, weather_noise_;
     godot::Ref<godot::ImageTexture> cover_texture_;
     godot::Ref<godot::Texture2D> ground_layers_, vehicle_finishes_;
+    godot::Ref<godot::Texture2D> vehicle_structure_normal_, vehicle_structure_orm_, vehicle_panel_normal_;
     godot::Ref<godot::Image> tire_contact_image_;
     godot::Ref<godot::ImageTexture> tire_contact_texture_;
     std::unordered_set<uint64_t> ground_wheels_;
@@ -312,18 +317,33 @@ class GodotScenePresentation final {
         godot::PackedVector4Array positions, colors, data, triangles_ab, triangles_c;
     };
     struct ParticleResources {
+        struct SmokeVolume {
+            godot::FogVolume* node{};
+            godot::Ref<godot::ShaderMaterial> material;
+            bool visible{};
+        };
         godot::GPUParticles3D* node{};
         godot::Ref<godot::ArrayMesh> geometry;
         godot::Ref<godot::ShaderMaterial> process_material, draw_material;
         std::uint32_t capacity{};
         godot::Ref<godot::Shader> original_draw, enhanced_draw;
         godot::Ref<godot::ImageTexture> atlas;
-        bool lower_atlas{}, reserved{};
+        bool lower_atlas{}, reserved{}, smoke_capable{};
         bool has_active_particles{true}; // Force the initial empty uniform upload.
         std::array<ParticleUploadBuffers, 2> uploads;
         unsigned next_upload{};
+        std::vector<SmokeVolume> smoke;
+        bool smoke_visible{};
     };
     void configure_particle_material(ParticleResources&);
+    bool uses_froxel_smoke() const;
+    bool has_visible_smoke() const;
+    void sync_smoke_environment();
+    void prepare_smoke_volumes(ParticleResources&);
+    void update_smoke_volumes(ParticleResources&, const godot::Vector4*,
+                              const godot::Vector4*, const godot::Vector4*,
+                              const godot::Vector4*, const godot::Vector4*);
+    godot::Ref<godot::Shader> smoke_volume_shader_;
     std::unordered_map<std::uint64_t, ParticleResources> particle_systems_;
     std::unordered_map<std::uint32_t, godot::Ref<godot::Shader>> particle_process_shaders_;
     std::map<std::tuple<std::uint32_t, bool, bool>, godot::Ref<godot::Shader>>

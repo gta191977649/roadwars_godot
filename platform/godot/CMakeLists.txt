@@ -59,13 +59,16 @@ file(READ "${_shader_dir}/open_water.gdshader" RW_OPEN_WATER)
 file(READ "${_shader_dir}/tunnel_sun_shafts.gdshader" RW_TUNNEL_SHAFTS)
 file(READ "${_shader_dir}/original_surface.gdshader" RW_SURFACE_SHADER)
 file(READ "${_shader_dir}/vehicle_finish.gdshaderinc" RW_VEHICLE_FINISH)
+file(READ "${_shader_dir}/vehicle_structure.gdshaderinc" RW_VEHICLE_STRUCTURE)
 file(READ "${_shader_dir}/station_daylight.gdshaderinc" RW_STATION_DAYLIGHT)
 foreach(_source IN ITEMS RW_SURFACE_SHADER RW_VEHICLE_GLASS)
   string(REPLACE "#include \"vehicle_finish.gdshaderinc\"" "${RW_VEHICLE_FINISH}" ${_source} "${${_source}}")
+  string(REPLACE "#include \"vehicle_structure.gdshaderinc\"" "${RW_VEHICLE_STRUCTURE}" ${_source} "${${_source}}")
   string(REPLACE "#include \"station_daylight.gdshaderinc\"" "${RW_STATION_DAYLIGHT}" ${_source} "${${_source}}")
 endforeach()
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
   "${_shader_dir}/vehicle_finish.gdshaderinc" "${_shader_dir}/vehicle_glass.gdshader"
+  "${_shader_dir}/vehicle_structure.gdshaderinc"
   "${_shader_dir}/station_daylight.gdshaderinc")
 file(READ "${_shader_dir}/original_particle.gdshader" RW_PARTICLE_SHADER)
 file(READ "${_shader_dir}/volume_particle.gdshader" RW_VOLUME_PARTICLE)

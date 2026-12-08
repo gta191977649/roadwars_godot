@@ -90,6 +90,7 @@ func capture_skid(world: Node3D) -> bool:
     var focus := best.lerp(subject,.18)+Vector3.UP*.60
     camera.global_position = best-forward*6.5+forward.cross(Vector3.UP)*4.5+Vector3.UP*1.75
     camera.look_at(focus)
+    host.sync_preview_camera_lights()
     host.set_particles_visible(false)
     await wait_draw(10)
     var clear := root.get_texture().get_image()
@@ -200,6 +201,10 @@ func volume_intersection_test() -> bool:
             pool = node
             break
     if not pool: return false
+    # Direct GPU slot edits exercise the ray-marched fallback. The native smoke
+    # fixture separately checks shared froxel depth clipping and local lighting.
+    var froxel_draw = pool.material_override.get_shader_parameter("froxel_smoke")
+    pool.material_override.set_shader_parameter("froxel_smoke",false)
     var proc := pool.process_material as ShaderMaterial
     var saved := {}
     for key in ["slot_position","slot_color","slot_data"]:
@@ -293,6 +298,7 @@ func volume_intersection_test() -> bool:
     var palette_ok := await weapon_palette_test(at)
     var art_ok := palette_ok and jet_ok and dispersed.x < fresh.x*.8 and dispersed.y > fresh.y*1.15
     for key in saved: proc.set_shader_parameter(key,saved[key])
+    pool.material_override.set_shader_parameter("froxel_smoke",froxel_draw)
     pool.visibility_aabb = bounds
     pool.emitting = was_emitting
     pool.visible = was_visible
@@ -511,6 +517,17 @@ func capture_engine_fire(world: Node3D) -> bool:
     center/=count
     camera.global_position=center+Vector3(5.5,1.2,2.0)
     camera.look_at(center+Vector3.UP*.25)
+    host.sync_preview_camera_lights()
+    var native_soot := world.find_children("SmokeFog_*","FogVolume",true,false)
+    if not native_soot.is_empty():
+        var visible_soot := 0
+        for puff in native_soot:
+            if puff.is_visible_in_tree(): visible_soot += 1
+        var fog_environment: Environment = world.get_node("Environment").environment
+        if visible_soot == 0 or not fog_environment.volumetric_fog_enabled:
+            push_error("Native engine soot did not activate the shared fog grid")
+            return false
+        print("NATIVE_ENGINE_SOOT visible=",visible_soot)
     fire.hide()
     await wait_draw(10)
     var baseline := root.get_texture().get_image()
@@ -573,6 +590,7 @@ func run():
         var ok := await capture_engine_fire(world)
         root.remove_child(host)
         host.free()
+        await wait_draw(8)
         if ok: print("ROADWARS_VFX_OK")
         quit(0 if ok else 1)
         return
@@ -580,6 +598,7 @@ func run():
         var ok := await capture_boost(world)
         root.remove_child(host)
         host.free()
+        await wait_draw(8)
         if ok: print("ROADWARS_VFX_OK")
         quit(0 if ok else 1)
         return
@@ -589,6 +608,7 @@ func run():
         if ok: ok = await road_reflection_test(world)
         root.remove_child(host)
         host.free()
+        await wait_draw(8)
         if ok: print("ROADWARS_VFX_OK")
         quit(0 if ok else 1)
         return
@@ -642,5 +662,6 @@ func run():
     await phase("06-composition",{"Enhanced VFX":true})
     root.remove_child(host)
     host.free()
+    await wait_draw(8)
     print("ROADWARS_VFX_OK")
     quit()
