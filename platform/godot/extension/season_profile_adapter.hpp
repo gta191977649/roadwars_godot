@@ -15,6 +15,7 @@ class SeasonProfileAdapter final : public SeasonProfileHost {
 
   private:
     godot::String game_root_;
-    godot::String original_path(std::string_view name) const;
+    godot::String save_directory(std::string& error) const;
+    godot::String save_path(std::string_view name, std::string& error) const;
 };
 } // namespace roadwars

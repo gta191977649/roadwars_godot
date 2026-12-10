@@ -10,16 +10,12 @@
 
 namespace roadwars {
 namespace {
-constexpr const char* kDirectory = "user://Saved Seasons";
-godot::String user_path(std::string_view name) {
-    return godot::String(kDirectory).path_join(
-        godot::String::utf8(std::string(name).c_str()) + godot::String(".pse"));
-}
-bool ensure_directory(std::string& error) {
-    const auto result = godot::DirAccess::make_dir_recursive_absolute(kDirectory);
+constexpr const char* kUnlockDirectory = "user://Saved Seasons";
+bool ensure_directory(const godot::String& directory, std::string& error) {
+    const auto result = godot::DirAccess::make_dir_recursive_absolute(directory);
     if (result == godot::OK || result == godot::ERR_ALREADY_EXISTS)
         return true;
-    error = "Cannot create season save directory";
+    error = "Cannot create persistence directory";
     return false;
 }
 std::vector<std::string> unlock_paths() {
@@ -46,9 +42,9 @@ Result SeasonProfileAdapter::persist_unlocks(ResourceStore& resources, std::stri
         for (const auto& [key, value] : resources.configuration_overrides(path))
             if (availability_key(path, key) && value == "1")
                 text += ResourceStore::canonical(path) + '\t' + key + "\n";
-    if (!ensure_directory(error))
+    if (!ensure_directory(kUnlockDirectory, error))
         return Result::unavailable;
-    const auto path = godot::String(kDirectory).path_join("unlocks.dat");
+    const auto path = godot::String(kUnlockDirectory).path_join("unlocks.dat");
     auto file = godot::FileAccess::open(path + godot::String(".tmp"), godot::FileAccess::WRITE);
     if (file.is_null()) {
         error = "Cannot open season unlock data";
@@ -67,7 +63,7 @@ Result SeasonProfileAdapter::persist_unlocks(ResourceStore& resources, std::stri
     return Result::ok;
 }
 Result SeasonProfileAdapter::load_unlocks(ResourceStore& resources, std::string& error) {
-    const auto path = godot::String(kDirectory).path_join("unlocks.dat");
+    const auto path = godot::String(kUnlockDirectory).path_join("unlocks.dat");
     if (!godot::FileAccess::file_exists(path))
         return Result::ok;
     const auto file = godot::FileAccess::open(path, godot::FileAccess::READ);
@@ -116,25 +112,51 @@ Result SeasonProfileAdapter::load_unlocks(ResourceStore& resources, std::string&
     error.clear();
     return Result::ok;
 }
-godot::String SeasonProfileAdapter::original_path(std::string_view name) const {
-    godot::String error;
-    return resolve_game_path(game_root_, godot::String::utf8(
-        ("Saved Seasons/" + std::string(name) + ".pse").c_str()), false, error);
+// Original directory and suffix: 00616610/00616634 and 00616608/0061662c.
+// Resolve against the selected installation, independently of the host process CWD.
+godot::String SeasonProfileAdapter::save_directory(std::string& error) const {
+    godot::String issue;
+    auto path = resolve_game_path(game_root_, "Saved Seasons", true, issue);
+    if (path.is_empty()) {
+        if (!issue.begins_with("Missing resource:")) {
+            error = issue.utf8().get_data();
+            return {};
+        }
+        path = game_root_.path_join("Saved Seasons");
+    }
+    error.clear();
+    return path;
 }
-Result SeasonProfileAdapter::list_seasons(std::vector<std::string>& output, std::string&) {
+godot::String SeasonProfileAdapter::save_path(std::string_view name, std::string& error) const {
+    const auto directory = save_directory(error);
+    if (directory.is_empty())
+        return {};
+    const auto filename = godot::String::utf8(std::string(name).c_str()) + ".pse";
+    if (!godot::DirAccess::dir_exists_absolute(directory))
+        return directory.path_join(filename);
+    godot::String issue;
+    auto path = resolve_game_path(directory, filename, false, issue);
+    if (path.is_empty()) {
+        if (!issue.begins_with("Missing resource:")) {
+            error = issue.utf8().get_data();
+            return {};
+        }
+        path = directory.path_join(filename);
+    }
+    return path;
+}
+Result SeasonProfileAdapter::list_seasons(std::vector<std::string>& output, std::string& error) {
+    const auto directory = save_directory(error);
+    if (directory.is_empty())
+        return Result::unavailable;
     std::map<std::string, std::string> names;
-    godot::String ignored;
-    const auto original = resolve_game_path(game_root_, "Saved Seasons", true, ignored);
-    for (const auto& directory : {original, godot::String(kDirectory)}) {
-        if (directory.is_empty() || !godot::DirAccess::dir_exists_absolute(directory))
-            continue;
+    if (godot::DirAccess::dir_exists_absolute(directory)) {
         const auto files = godot::DirAccess::get_files_at(directory);
         for (int64_t i = 0; i < files.size(); ++i) {
             if (files[i].get_extension().to_lower() != "pse")
                 continue;
             const std::string name = files[i].get_basename().utf8().get_data();
-            if (valid_season_profile_name(name) &&
-                !godot::FileAccess::file_exists(user_path(name) + godot::String(".deleted")))
+            if (valid_season_profile_name(name))
                 names[ResourceStore::canonical(name)] = name;
         }
     }
@@ -149,11 +171,9 @@ Result SeasonProfileAdapter::read_season(std::string_view name, SeasonProfile& o
         error = "Invalid season profile name";
         return Result::invalid_argument;
     }
-    auto path = user_path(name);
-    if (godot::FileAccess::file_exists(path + godot::String(".deleted")))
-        return Result::not_found;
-    if (!godot::FileAccess::file_exists(path))
-        path = original_path(name);
+    const auto path = save_path(name, error);
+    if (path.is_empty())
+        return Result::unavailable;
     const auto file = godot::FileAccess::open(path, godot::FileAccess::READ);
     if (file.is_null()) {
         error = "Cannot open season profile";
@@ -178,9 +198,9 @@ Result SeasonProfileAdapter::write_season(std::string_view name, const SeasonPro
     const auto result = encode_season_profile(profile, bytes, error);
     if (result != Result::ok)
         return result;
-    if (!ensure_directory(error))
+    const auto path = save_path(name, error);
+    if (path.is_empty() || !ensure_directory(path.get_base_dir(), error))
         return Result::unavailable;
-    const auto path = user_path(name);
     const auto temporary = path + godot::String(".tmp");
     auto file = godot::FileAccess::open(temporary, godot::FileAccess::WRITE);
     if (file.is_null()) {
@@ -199,28 +219,22 @@ Result SeasonProfileAdapter::write_season(std::string_view name, const SeasonPro
         error = "Cannot commit season profile";
         return Result::unavailable;
     }
-    if (godot::FileAccess::file_exists(path + godot::String(".deleted")))
-        godot::DirAccess::remove_absolute(path + godot::String(".deleted"));
     return Result::ok;
 }
 Result SeasonProfileAdapter::erase_season(std::string_view name, std::string& error) {
-    if (!valid_season_profile_name(name))
+    if (!valid_season_profile_name(name)) {
+        error = "Invalid season profile name";
         return Result::invalid_argument;
-    if (!ensure_directory(error))
-        return Result::unavailable;
-    // A tombstone also hides a borrowed installation save without modifying that installation.
-    const auto path = user_path(name);
-    auto marker = godot::FileAccess::open(path + godot::String(".deleted"), godot::FileAccess::WRITE);
-    if (marker.is_null()) {
-        error = "Cannot delete season profile";
-        return Result::unavailable;
     }
-    marker->close();
+    const auto path = save_path(name, error);
+    if (path.is_empty())
+        return Result::unavailable;
     if (godot::FileAccess::file_exists(path) &&
         godot::DirAccess::remove_absolute(path) != godot::OK) {
         error = "Cannot remove season profile";
         return Result::unavailable;
     }
+    error.clear();
     return Result::ok;
 }
 } // namespace roadwars

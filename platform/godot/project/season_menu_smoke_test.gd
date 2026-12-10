@@ -6,6 +6,7 @@ var profile_name := ""
 var unlocks_existed := false
 var original_unlocks := PackedByteArray()
 var existing_save_path := ""
+var save_directory := ""
 var existing_save_existed := false
 var existing_save_backup := PackedByteArray()
 
@@ -15,10 +16,17 @@ func _initialize() -> void:
         quit(1)
         return
     for argument in OS.get_cmdline_user_args():
+        if argument.begins_with("--game-dir="):
+            save_directory = argument.trim_prefix("--game-dir=").path_join("Saved Seasons")
+    if save_directory.is_empty():
+        push_error("Season acceptance requires an explicit installation directory")
+        quit(1)
+        return
+    for argument in OS.get_cmdline_user_args():
         if argument.begins_with("--load-existing-season="):
             var name := argument.trim_prefix("--load-existing-season=")
             if not name.contains("/") and not name.contains("\\"):
-                existing_save_path = "user://Saved Seasons/" + name + ".pse"
+                existing_save_path = save_directory.path_join(name + ".pse")
                 existing_save_existed = FileAccess.file_exists(existing_save_path)
                 if existing_save_existed:
                     existing_save_backup = FileAccess.get_file_as_bytes(existing_save_path)
@@ -29,13 +37,13 @@ func _initialize() -> void:
 
 func restore_unlocks() -> bool:
     if not existing_save_path.is_empty():
-        if existing_save_existed:
+        if existing_save_existed and FileAccess.get_file_as_bytes(existing_save_path) != existing_save_backup:
             var original_file := FileAccess.open(existing_save_path, FileAccess.WRITE)
             if original_file == null:
                 return false
             original_file.store_buffer(existing_save_backup)
             original_file.close()
-        elif FileAccess.file_exists(existing_save_path):
+        elif not existing_save_existed and FileAccess.file_exists(existing_save_path):
             if DirAccess.remove_absolute(existing_save_path) != OK:
                 return false
     var path := "user://Saved Seasons/unlocks.dat"
@@ -53,7 +61,7 @@ func restore_unlocks() -> bool:
 func require(value: bool, message: String) -> bool:
     if not value:
         failed = true
-        var test_path := "user://Saved Seasons/" + profile_name + ".pse"
+        var test_path := save_directory.path_join(profile_name + ".pse")
         if profile_name.begins_with("CWTEST") and FileAccess.file_exists(test_path):
             DirAccess.remove_absolute(test_path)
         restore_unlocks()
@@ -207,6 +215,11 @@ func run_test() -> void:
     if not await step("accept") or not require(host.get_frontend_screen() == "start_race_summary",
                                               "Season summary missing"):
         return
+    var saved_path := save_directory.path_join(profile_name + ".pse")
+    if not require(FileAccess.file_exists(saved_path) and
+                   FileAccess.get_file_as_bytes(saved_path).size() == 70556,
+                   "Season was not saved in the original installation directory"):
+        return
     var initial: Dictionary = host.get_competition_state()
     if not require(initial.get("season_name", "") == profile_name and
                    initial.get("season_completed_races", -1) == 0 and
@@ -318,6 +331,9 @@ func run_test() -> void:
     await capture("delete_confirmation")
     if not await step("left") or not await step("accept") or not require(
         not host.frontend_test_select_option(profile_name), "Test profile deletion failed"):
+        return
+    if not require(not FileAccess.file_exists(saved_path),
+                   "Season deletion did not remove the installation save"):
         return
     host.queue_free()
     await process_frame
